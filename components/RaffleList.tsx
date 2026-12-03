@@ -13,25 +13,30 @@ interface RaffleListProps {
 const REFRESH_MS = 30000;
 const MAX_COMBOS = 4;
 
+// Fundo neutro (cinza-claro, pulsando) enquanto a foto carrega; a foto entra com um fade
 const RaffleImage: React.FC<{ raffle: Raffle; compact?: boolean }> = ({ raffle, compact = false }) => {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   if (!raffle.imageUrl || failed) {
     return (
-      <div className="w-full h-full flex items-center justify-center">
-        <i className={`fa-solid fa-ticket text-white/80 ${compact ? 'text-2xl' : 'text-6xl'}`}></i>
+      <div className="w-full h-full flex items-center justify-center bg-gray-100">
+        <i className={`fa-solid fa-ticket text-gray-300 ${compact ? 'text-2xl' : 'text-6xl'}`}></i>
       </div>
     );
   }
 
   return (
-    <img
-      src={raffle.imageUrl}
-      alt={raffle.title}
-      loading="lazy"
-      className="w-full h-full object-cover"
-      onError={() => setFailed(true)}
-    />
+    <div className={`w-full h-full bg-gray-100 ${loaded ? '' : 'animate-pulse'}`}>
+      <img
+        src={raffle.imageUrl}
+        alt={raffle.title}
+        loading="lazy"
+        className={`w-full h-full object-cover transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+      />
+    </div>
   );
 };
 
@@ -61,7 +66,7 @@ const RaffleCard: React.FC<RaffleCardProps> = ({ raffle, onSelect, highlight = f
         type="button"
         onClick={() => onSelect?.(raffle)}
         aria-label={`Ver rifa ${raffle.title}`}
-        className={`relative w-full shrink-0 bg-gradient-to-br from-emerald-500 to-blue-600 focus:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300 ${
+        className={`relative w-full shrink-0 bg-gray-100 focus:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300 ${
           highlight ? 'h-60 md:h-auto md:min-h-[360px] md:w-1/2' : 'h-48'
         }`}
       >
@@ -183,10 +188,10 @@ const WinnersStrip: React.FC<{ results: DrawResult[] }> = ({ results }) => (
 // Cartão de rifa concluída
 const ConcludedCard: React.FC<{ result: DrawResult }> = ({ result }) => (
   <article className="flex gap-4 items-center bg-white border border-gray-200 rounded-2xl p-4 shadow-sm">
-    <div className="w-20 h-20 shrink-0 rounded-xl overflow-hidden bg-gradient-to-br from-gray-400 to-gray-600 flex items-center justify-center">
+    <div className="w-20 h-20 shrink-0 rounded-xl overflow-hidden bg-gray-100 flex items-center justify-center">
       {result.imageUrl
         ? <img src={result.imageUrl} alt={result.title} className="w-full h-full object-cover grayscale-[40%]" loading="lazy" />
-        : <i className="fa-solid fa-flag-checkered text-2xl text-white/80"></i>}
+        : <i className="fa-solid fa-flag-checkered text-2xl text-gray-300"></i>}
     </div>
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-2 mb-1">
@@ -216,7 +221,7 @@ const CompactRaffleCard: React.FC<{ raffle: Raffle; onSelect?: (raffle: Raffle) 
       aria-label={`Ver rifa ${raffle.title}`}
       className="w-full flex gap-4 items-center bg-white border border-gray-200 hover:border-emerald-400 rounded-2xl p-4 shadow-sm text-left transition-colors focus:outline-none focus-visible:ring-4 focus-visible:ring-emerald-200"
     >
-      <div className="w-20 h-20 shrink-0 rounded-xl overflow-hidden bg-gradient-to-br from-emerald-500 to-blue-600">
+      <div className="w-20 h-20 shrink-0 rounded-xl overflow-hidden bg-gray-100">
         <RaffleImage raffle={raffle} compact />
       </div>
       <div className="min-w-0 flex-1">

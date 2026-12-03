@@ -10,6 +10,7 @@ const {
     confirmDraw,
     lookupNumber,
     createRaffle,
+    updateRaffle,
     getRaffleBuyers,
     getCustomerNumbers,
     getRefunds,
@@ -41,6 +42,7 @@ router.get('/security/alerts', security.listAlerts);
 router.post('/security/alerts/ack', security.ackAlerts);
 
 router.post('/create-raffle', upload.single('image'), createRaffle);
+router.patch('/raffle/:id', upload.single('image'), updateRaffle);
 router.get('/raffle/:id/buyers', getRaffleBuyers);
 router.get('/raffle/:id/draw', previewDraw);
 router.get('/number', lookupNumber);

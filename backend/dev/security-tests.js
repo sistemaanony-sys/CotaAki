@@ -478,6 +478,38 @@ function makeCpf(seed) {
         await Quota.deleteMany({ raffleId: id });
         await Raffle.deleteOne({ _id: id });
     });
+    await test('Editar rifa: corrige nome; preço trava com compras; concurso com vendas gera alarme e trava após encerrar', async () => {
+        const r = await createRaffleApi(20 * 60000);
+        const id = r.data.data.id;
+        const url = `/api/admin/raffle/${id}`;
+        const edit = (body, token = panelToken) => call('PATCH', url, { token, body });
+
+        ok((await edit({ title: 'Invasor' }, customerToken)).status === 403, 'cliente editou a rifa');
+        const fixed = await edit({ title: 'Rifa Corrigida', description: 'Nova descrição', pricePerQuota: '2.5', quickSelectPackages: '[10,20]' });
+        ok(fixed.status === 200 && fixed.data.data.title === 'Rifa Corrigida' && fixed.data.data.pricePerQuota === 2.5, `${fixed.status} ${JSON.stringify(fixed.data)}`);
+        ok((await edit({ title: '   ' })).status === 400, 'aceitou título vazio');
+
+        // Com uma cota vendida: preço bloqueado (+ alarme); concurso muda, mas com alarme
+        await Quota.updateOne({ raffleId: id, number: '001' }, { $set: { status: 'sold', ownerId: new mongoose.Types.ObjectId() } });
+        const price = await edit({ pricePerQuota: '0.5' });
+        ok(price.status === 409, `preço mudou com venda: ${price.status}`);
+        ok((await Raffle.findById(id)).pricePerQuota === 2.5, 'preço gravado mesmo bloqueado');
+        await alertOf('rifa_preco_bloqueado');
+        const contest = await edit({ federalContest: '6200' });
+        ok(contest.status === 200 && contest.data.data.federalContest === '6200', `${contest.status} ${JSON.stringify(contest.data)}`);
+        const a = await alertOf('rifa_sorteio_alterado');
+        ok(a.severity === 'alto' && /6123 → 6200/.test(a.detail), JSON.stringify(a));
+
+        // Vendas encerradas com cota vendida: concurso/data travam; rifa sorteada não edita
+        await Raffle.updateOne({ _id: id }, { $set: { salesClosedAt: new Date(), isActive: false, status: 'inactive' } });
+        ok((await edit({ federalContest: '6300' })).status === 409, 'mudou o concurso depois de encerrar as vendas');
+        ok((await Raffle.findById(id)).federalContest === '6200', 'concurso gravado mesmo bloqueado');
+        await Raffle.updateOne({ _id: id }, { $set: { status: 'completed' } });
+        ok((await edit({ title: 'Depois do sorteio' })).status === 409, 'editou rifa sorteada');
+
+        await Quota.deleteMany({ raffleId: id });
+        await Raffle.deleteOne({ _id: id });
+    });
     await test('Reservou, vendas fecharam, pagou DEPOIS → não recebe número (reembolso)', async () => {
         const o = await call('POST', '/api/payment/create-order', { token: customerToken, body: { raffleId, quantity: 10 } });
         ok(o.status === 200, `pedido: ${o.status} ${JSON.stringify(o.data)}`);

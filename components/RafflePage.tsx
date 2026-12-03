@@ -69,7 +69,7 @@ const RafflePage: React.FC<RafflePageProps> = ({ raffle, initialQuantity = 0, on
       <div className="rounded-2xl overflow-hidden animate-fade-in">
         {/* Hero */}
         <div
-          className="relative bg-cover bg-center bg-gradient-to-br from-emerald-600 to-blue-700 h-64 md:h-80 flex flex-col justify-center items-center text-center p-4 rounded-2xl"
+          className="relative bg-cover bg-center bg-gray-800 h-64 md:h-80 flex flex-col justify-center items-center text-center p-4 rounded-2xl"
           style={raffle.imageUrl ? { backgroundImage: `url(${JSON.stringify(raffle.imageUrl)})` } : undefined}
         >
           <div className="absolute inset-0 bg-black/55 rounded-2xl"></div>

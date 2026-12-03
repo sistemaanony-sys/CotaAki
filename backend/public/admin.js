@@ -138,12 +138,11 @@ $('menuBtn').addEventListener('click', () => {
     $('sidebarOverlay').classList.remove('hidden');
 });
 $('sidebarOverlay').addEventListener('click', closeSidebar);
-$('toggleCreateBtn').addEventListener('click', () => {
-    $('createRaffleSection').classList.remove('hidden');
-    $('createRaffleSection').scrollIntoView({ block: 'start' });
-    $('raffleTitle').focus();
+$('toggleCreateBtn').addEventListener('click', () => openRaffleForm(null));
+$('closeCreateBtn').addEventListener('click', () => {
+    $('createRaffleSection').classList.add('hidden');
+    setRaffleFormMode(null);
 });
-$('closeCreateBtn').addEventListener('click', () => $('createRaffleSection').classList.add('hidden'));
 
 const setBadge = (id, n) => {
     const el = $(id);
@@ -1236,6 +1235,10 @@ function renderRaffles(raffles) {
                 </div>` : ''}
                 <div class="grid grid-cols-2 gap-2">
                     ${r.status !== 'completed' ? `
+                    <button type="button" data-action="edit" data-id="${id}"
+                        class="col-span-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 px-3 py-2 rounded-lg text-sm font-medium">
+                        <i class="fas fa-pen mr-1"></i>Editar rifa
+                    </button>
                     <button type="button" data-action="toggle" data-id="${id}"
                         class="${r.isActive ? 'bg-orange-600 hover:bg-orange-700' : 'bg-green-600 hover:bg-green-700'} text-white px-3 py-2 rounded-lg text-sm font-medium">
                         <i class="fas fa-power-off mr-1"></i>${r.isActive ? 'Desativar' : 'Ativar'}
@@ -1267,6 +1270,7 @@ $('rafflesList').addEventListener('click', (e) => {
     if (!btn) return;
     const { action, id, value } = btn.dataset;
     if (action === 'copy') copyText(value);
+    if (action === 'edit') openRaffleForm(id);
     if (action === 'toggle') toggleRaffle(id, btn);
     if (action === 'delete') deleteRaffle(id, btn);
     if (action === 'buyers') loadBuyers(id);
@@ -1626,8 +1630,106 @@ async function deleteRaffle(id, btn) {
     }
 }
 
+// ---------- Formulário de rifa: criar ou editar ----------
+let editingRaffleId = null; // null = criando uma rifa nova
+
+// Data salva (ISO) → valor do campo datetime-local, no horário deste computador
+const toLocalInput = (iso) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+
+function setRaffleFormMode(raffle) {
+    editingRaffleId = raffle ? String(raffle.id) : null;
+    const sales = raffle ? (raffle.soldQuotas || 0) + (raffle.reservedQuotas || 0) : 0;
+    $('raffleFormHeading').innerHTML = raffle
+        ? `<i class="fas fa-pen text-emerald-600 mr-2"></i>Editar rifa <span class="text-sm font-mono text-blue-600">${escapeHtml(raffle.formattedId)}</span>`
+        : '<i class="fas fa-plus-circle text-emerald-600 mr-2"></i>Criar nova rifa';
+    $('createRaffleBtnLabel').innerHTML = raffle
+        ? '<i class="fas fa-save mr-2"></i>Salvar alterações'
+        : '<i class="fas fa-plus-circle mr-2"></i>Criar Rifa';
+    $('totalQuotas').disabled = Boolean(raffle);
+    $('totalHint').classList.toggle('hidden', !raffle);
+    $('imageHint').classList.toggle('hidden', !raffle);
+    // Quem já comprou pagou o preço atual: o preço trava (o servidor também confere)
+    $('pricePerQuota').disabled = sales > 0;
+    $('priceHint').textContent = sales > 0 ? `Já tem ${sales} cota(s) vendida(s)/reservada(s): o preço não muda mais.` : '';
+    $('priceHint').classList.toggle('hidden', !(sales > 0));
+    $('raffleStatus').innerHTML = '';
+    $('createRaffleForm').reset();
+    if (!raffle) return;
+    $('raffleTitle').value = raffle.title || '';
+    $('raffleDescription').value = raffle.description || '';
+    $('federalContest').value = raffle.federalContest || '';
+    $('drawDate').value = raffle.drawDate ? toLocalInput(raffle.drawDate) : '';
+    $('pricePerQuota').value = Number(raffle.pricePerQuota).toFixed(2);
+    $('totalQuotas').value = raffle.totalQuotas;
+    $('quickSelectPackages').value = (raffle.quickSelectPackages || []).join(', ');
+}
+
+function openRaffleForm(id) {
+    const raffle = id ? rafflesById.get(id) : null;
+    if (id && !raffle) return;
+    setRaffleFormMode(raffle);
+    $('createRaffleSection').classList.remove('hidden');
+    $('createRaffleSection').scrollIntoView({ block: 'start' });
+    $('raffleTitle').focus();
+}
+
+// Edição: manda só o que mudou (o servidor confere as regras de cada campo)
+async function saveRaffleEdits() {
+    const raffle = rafflesById.get(editingRaffleId);
+    if (!raffle) return showStatus('raffleStatus', 'Rifa não encontrada: atualize a lista', 'error');
+
+    const title = $('raffleTitle').value.trim();
+    const description = $('raffleDescription').value.trim();
+    const contest = onlyDigits($('federalContest').value).replace(/^0+(?=\d)/, '');
+    const drawLocal = $('drawDate').value;
+    const drawAt = drawLocal ? new Date(drawLocal) : null;
+    const price = parseFloat($('pricePerQuota').value);
+    const packages = $('quickSelectPackages').value.split(',').map((p) => parseInt(p.trim(), 10)).filter((p) => Number.isInteger(p) && p > 0);
+    const image = $('raffleImage').files[0];
+
+    if (!title) return showStatus('raffleStatus', 'Título é obrigatório', 'error');
+    if (!contest || contest.length > 6) return showStatus('raffleStatus', 'Informe o número do concurso da Loteria Federal (ex.: 6122)', 'error');
+    if (!drawAt || Number.isNaN(drawAt.getTime())) return showStatus('raffleStatus', 'Informe a data e a hora do sorteio', 'error');
+    if (!(price >= 0.01)) return showStatus('raffleStatus', 'Preço deve ser no mínimo R$ 0,01', 'error');
+
+    const form = new FormData();
+    if (title !== raffle.title) form.append('title', title);
+    if (description !== (raffle.description || '')) form.append('description', description);
+    if (!$('pricePerQuota').disabled && Math.round(price * 100) !== Math.round(raffle.pricePerQuota * 100)) form.append('pricePerQuota', String(price));
+    if (packages.join(',') !== (raffle.quickSelectPackages || []).join(',')) form.append('quickSelectPackages', JSON.stringify(packages));
+    const contestChanged = contest !== (raffle.federalContest || '');
+    const dateChanged = drawLocal !== (raffle.drawDate ? toLocalInput(raffle.drawDate) : '');
+    if (dateChanged && drawAt.getTime() <= Date.now()) return showStatus('raffleStatus', 'A data do sorteio precisa ser no futuro', 'error');
+    if (contestChanged) form.append('federalContest', contest);
+    if (dateChanged) form.append('drawDate', drawAt.toISOString());
+    if (image) form.append('image', image);
+
+    if (![...form.keys()].length) return showStatus('raffleStatus', 'Nada foi alterado.', 'info');
+    if ((contestChanged || dateChanged) && raffle.soldQuotas > 0
+        && !confirm(`Esta rifa já tem ${raffle.soldQuotas} cota(s) vendida(s).\n\nQuem comprou viu o concurso/data anteriores. Mudar mesmo assim? (Fica registrado nos alarmes de segurança.)`)) return;
+
+    const btn = $('createRaffleBtn');
+    btn.disabled = true;
+    showStatus('raffleStatus', 'Salvando alterações...', 'info');
+    try {
+        const data = await api(`/api/admin/raffle/${encodeURIComponent(editingRaffleId)}`, { method: 'PATCH', body: form, isForm: true });
+        notify(data.message, 'success');
+        setRaffleFormMode(null);
+        $('createRaffleSection').classList.add('hidden');
+        loadAllRaffles();
+    } catch (error) {
+        showStatus('raffleStatus', error.message, 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 $('createRaffleForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (editingRaffleId) return saveRaffleEdits();
 
     const title = $('raffleTitle').value.trim();
     const price = parseFloat($('pricePerQuota').value);

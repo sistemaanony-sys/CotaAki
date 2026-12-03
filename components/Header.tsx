@@ -4,6 +4,7 @@ import LogoutIcon from './icons/LogoutIcon';
 
 interface HeaderProps {
   user: User | null;
+  // undefined = ainda carregando (não mostra nada); null = sem logo (nome padrão)
   logoUrl?: string | null;
   onHome: () => void;
   onLogin: () => void;
@@ -19,7 +20,10 @@ const Header: React.FC<HeaderProps> = ({ user, logoUrl, onHome, onLogin, onRegis
     <header className="w-full max-w-4xl mx-auto mb-6 py-3 border-b border-gray-200">
       <div className="flex items-center justify-between gap-3">
         <button type="button" onClick={onHome} className="flex items-center gap-2 shrink-0" aria-label="Página inicial">
-          {logoUrl ? (
+          {logoUrl === undefined ? (
+            // Espaço reservado do tamanho da logo, enquanto o site descobre qual é
+            <span className="block h-10 w-[140px]" aria-hidden="true" />
+          ) : logoUrl ? (
             // Logo enviada pelo painel admin ("Identidade visual")
             <img src={logoUrl} alt="Logo" className="h-10 w-auto max-w-[180px] object-contain" />
           ) : (

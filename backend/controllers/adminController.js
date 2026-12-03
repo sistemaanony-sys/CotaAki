@@ -10,6 +10,7 @@ const { deleteImage } = require('../middleware/uploadMiddleware');
 const { formatRaffle } = require('./raffleController');
 const { closeOrder } = require('../services/reservationService');
 const { audit } = require('../utils/audit');
+const { raiseAlert } = require('../utils/securityAlert');
 const { httpError, isObjectIdString } = require('../utils/http');
 const { roundCents, refundAmount, PENDING_REFUND_FILTER } = require('../utils/money');
 
@@ -518,6 +519,20 @@ const parsePackages = (raw, totalQuotas) => {
 // Quantas cotas vão para o banco por vez ao criar uma rifa (memória baixa e constante)
 const QUOTA_BATCH = 5000;
 
+// Concurso da Loteria Federal: só dígitos, sem zeros à esquerda ("06122" → "6122"). Inválido → null
+const parseContest = (value) => {
+    const contest = typeof value === 'string' || typeof value === 'number'
+        ? String(value).trim().replace(/^0+(?=\d)/, '')
+        : '';
+    return /^\d{1,6}$/.test(contest) ? contest : null;
+};
+
+// Data/hora do sorteio (ISO). Inválida → null
+const parseDrawDate = (value) => {
+    const date = typeof value === 'string' && value ? new Date(value) : null;
+    return date && !Number.isNaN(date.getTime()) ? date : null;
+};
+
 // @desc    Cria uma rifa (com imagem opcional) e gera todas as suas cotas
 // @route   POST /api/admin/create-raffle
 // @access  Private/Admin
@@ -552,14 +567,12 @@ const createRaffle = asyncHandler(async (req, res) => {
     }
 
     // Concurso da Loteria Federal (só dígitos, ex.: "6122") e data/hora do sorteio
-    const contest = typeof federalContest === 'string' || typeof federalContest === 'number'
-        ? String(federalContest).trim().replace(/^0+(?=\d)/, '')
-        : '';
-    if (!/^\d{1,6}$/.test(contest)) {
+    const contest = parseContest(federalContest);
+    if (!contest) {
         await fail('Informe o número do concurso da Loteria Federal (só números, ex.: 6122)');
     }
-    const drawAt = typeof drawDate === 'string' && drawDate ? new Date(drawDate) : null;
-    if (!drawAt || Number.isNaN(drawAt.getTime())) {
+    const drawAt = parseDrawDate(drawDate);
+    if (!drawAt) {
         await fail('Informe a data e a hora do sorteio');
     }
     if (drawAt.getTime() <= Date.now()) {
@@ -628,6 +641,108 @@ const createRaffle = asyncHandler(async (req, res) => {
         success: true,
         message: 'Rifa criada com sucesso! Ela está desativada; ative-a no painel para aparecer no site.',
         data: formatRaffle(createdRaffle, req, { includePrivate: true }),
+    });
+});
+
+// @desc    Edita uma rifa (corrigir nome, descrição, imagem, pacotes, concurso...).
+//          Regras para não prejudicar quem já comprou:
+//          - total de cotas não muda (as cotas já existem; para mudar, exclua e crie de novo);
+//          - preço só muda enquanto ninguém comprou nem reservou (bloqueado + alarme);
+//          - concurso/data do sorteio: com cotas vendidas muda, mas gera alarme; depois
+//            que as vendas fecharam com cotas vendidas, trava (o resultado pode já ser conhecido);
+//          - rifa já sorteada não muda.
+// @route   PATCH /api/admin/raffle/:id   (multipart: campos que mudaram + imagem opcional)
+// @access  Private/Admin
+const updateRaffle = asyncHandler(async (req, res) => {
+    const { title, description, pricePerQuota, quickSelectPackages, federalContest, drawDate } = req.body;
+
+    // Qualquer recusa apaga a imagem nova (já gravada pelo upload) antes de responder
+    const fail = async (status, message) => {
+        if (req.file) await deleteImage(req.file.filename);
+        res.status(status);
+        throw new Error(message);
+    };
+
+    if (!isObjectIdString(req.params.id)) await fail(400, 'ID de rifa inválido');
+    const raffle = await Raffle.findById(req.params.id);
+    if (!raffle) await fail(404, 'Rifa não encontrada');
+    if (raffle.status === 'completed') await fail(409, 'Esta rifa já foi sorteada: não dá mais para editar');
+
+    const [sold, reserved] = await Promise.all([
+        Quota.countDocuments({ raffleId: raffle._id, status: 'sold' }),
+        Quota.countDocuments({ raffleId: raffle._id, status: 'reserved' }),
+    ]);
+    const where = `rifa ${raffle.getFormattedId()} "${raffle.title}"`;
+
+    if (title !== undefined) {
+        if (typeof title !== 'string' || !title.trim()) await fail(400, 'Título da rifa é obrigatório');
+        if (title.trim().length > 150) await fail(400, 'O título pode ter no máximo 150 caracteres');
+        raffle.title = title.trim();
+    }
+
+    if (description !== undefined) {
+        if (typeof description !== 'string' || description.length > 2000) await fail(400, 'A descrição pode ter no máximo 2.000 caracteres');
+        raffle.description = description.trim();
+    }
+
+    if (pricePerQuota !== undefined) {
+        const priceNum = Number(pricePerQuota);
+        if (!Number.isFinite(priceNum) || priceNum < 0.01) await fail(400, 'Preço por cota deve ser no mínimo R$ 0,01');
+        const price = Math.round(priceNum * 100) / 100;
+        if (price !== raffle.pricePerQuota) {
+            if (sold + reserved > 0) {
+                raiseAlert('rifa_preco_bloqueado', { req, user: req.user, detail: `${where}: tentou mudar de R$ ${raffle.pricePerQuota} para R$ ${price} com ${sold} vendida(s) e ${reserved} reservada(s). Bloqueado.` });
+                await fail(409, `Esta rifa já tem ${sold + reserved} cota(s) vendida(s) ou reservada(s): o preço não pode mais mudar (quem comprou pagou o preço anterior).`);
+            }
+            raffle.pricePerQuota = price;
+        }
+    }
+
+    if (quickSelectPackages !== undefined) {
+        raffle.quickSelectPackages = parsePackages(quickSelectPackages, raffle.totalQuotas);
+    }
+
+    if (federalContest !== undefined || drawDate !== undefined) {
+        const contest = federalContest !== undefined ? parseContest(federalContest) : raffle.federalContest;
+        if (!contest) await fail(400, 'Informe o número do concurso da Loteria Federal (só números, ex.: 6122)');
+        const drawAt = drawDate !== undefined ? parseDrawDate(drawDate) : raffle.drawDate;
+        if (!drawAt) await fail(400, 'Informe a data e a hora do sorteio');
+
+        const contestChanged = contest !== raffle.federalContest;
+        const dateChanged = !raffle.drawDate || drawAt.getTime() !== raffle.drawDate.getTime();
+        if (dateChanged && drawAt.getTime() <= Date.now()) await fail(400, 'A data do sorteio precisa ser no futuro');
+
+        if ((contestChanged || dateChanged) && sold > 0) {
+            const what = `concurso ${raffle.federalContest || '—'} → ${contest}, sorteio ${raffle.drawDate ? raffle.drawDate.toISOString() : '—'} → ${drawAt.toISOString()}`;
+            if (raffle.salesClosedAt) {
+                raiseAlert('rifa_sorteio_alterado', { req, user: req.user, detail: `${where}: tentativa BLOQUEADA com as vendas já encerradas e ${sold} cota(s) vendida(s) (${what}).` });
+                await fail(409, 'As vendas desta rifa já foram encerradas com cotas vendidas: o concurso e a data do sorteio não podem mais mudar.');
+            }
+            raiseAlert('rifa_sorteio_alterado', { req, user: req.user, detail: `${where}: alterado com ${sold} cota(s) já vendida(s) (${what}). Quem comprou viu o concurso anterior.` });
+        }
+        raffle.federalContest = contest;
+        raffle.drawDate = drawAt;
+    }
+
+    const oldImage = req.file ? raffle.imageFileName : null;
+    if (req.file) {
+        raffle.imageUrl = `/uploads/${req.file.filename}`;
+        raffle.imageFileName = req.file.filename;
+    }
+
+    try {
+        await raffle.save();
+    } catch (error) {
+        if (req.file) await deleteImage(req.file.filename);
+        throw error;
+    }
+    // A imagem antiga só sai depois que a nova ficou gravada na rifa
+    if (oldImage) await deleteImage(oldImage);
+
+    res.json({
+        success: true,
+        message: 'Rifa atualizada com sucesso',
+        data: formatRaffle(raffle, req, { includePrivate: true, counts: { sold, reserved } }),
     });
 });
 
@@ -778,4 +893,4 @@ const getRefunds = asyncHandler(async (req, res) => {
     });
 });
 
-module.exports = { getRefunds, getStats, swapQuota, getSwaps, previewDraw, confirmDraw, lookupNumber, createRaffle, getRaffleBuyers, getCustomerNumbers };
+module.exports = { getRefunds, getStats, swapQuota, getSwaps, previewDraw, confirmDraw, lookupNumber, createRaffle, updateRaffle, getRaffleBuyers, getCustomerNumbers };

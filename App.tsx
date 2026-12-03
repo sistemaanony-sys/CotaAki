@@ -17,6 +17,16 @@ import { apiRequest, SESSION_EXPIRED_EVENT } from './services/api';
 // Sessão salva no navegador para não deslogar ao recarregar a página.
 // Só guarda nome/e-mail e o token; o token expira sozinho (padrão 2 dias).
 const SESSION_KEY = 'rafflehub.session';
+// Última identidade visual recebida do servidor (logo do cabeçalho e do rodapé)
+const SETTINGS_KEY = 'rafflehub.settings';
+const readCachedSettings = (): SiteSettings | null => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    return saved && typeof saved === 'object' && (saved.logoUrl === null || typeof saved.logoUrl === 'string') ? saved : null;
+  } catch {
+    return null;
+  }
+};
 
 const tokenIsValid = (token: string): boolean => {
   try {
@@ -66,13 +76,19 @@ const App: React.FC = () => {
   // Tela de login/cadastro: modo inicial e para onde voltar depois de entrar
   const [authMode, setAuthMode] = useState<AuthMode>(AuthMode.REGISTER);
   const [afterAuthView, setAfterAuthView] = useState<AppView>(AppView.RAFFLE);
-  // Identidade visual (logo do cabeçalho) configurada no painel admin
-  const [settings, setSettings] = useState<SiteSettings>({ logoUrl: null });
+  // Identidade visual (logo do cabeçalho) configurada no painel admin. A última
+  // recebida fica guardada no aparelho: na próxima visita a logo certa aparece na
+  // hora, sem piscar o nome padrão. null = ainda não sabemos qual é a logo.
+  const [settings, setSettings] = useState<SiteSettings | null>(readCachedSettings);
 
   useEffect(() => {
     apiRequest<{ success: boolean; data: SiteSettings }>('/settings')
-      .then((res) => setSettings(res.data))
-      .catch(() => { /* sem configurações: usa o visual padrão */ });
+      .then((res) => {
+        setSettings(res.data);
+        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(res.data)); } catch { /* ignora */ }
+      })
+      // Sem resposta: fica a guardada; se não houver nenhuma, mostra o visual padrão
+      .catch(() => setSettings((prev) => prev ?? { logoUrl: null }));
   }, []);
 
   const openAuth = useCallback((mode: AuthMode, returnTo: AppView) => {
@@ -243,7 +259,7 @@ const App: React.FC = () => {
               </div>
             )}
             {/* Fim da página: atendimento, avisos e as logos do rodapé (painel → Configurações) */}
-            <Footer onNavigate={handleNavigate} logos={settings.footerLogos} />
+            <Footer onNavigate={handleNavigate} logos={settings?.footerLogos} />
           </div>
         );
     }
@@ -255,7 +271,7 @@ const App: React.FC = () => {
     <div className="min-h-screen bg-white px-4 flex flex-col items-center" style={{ paddingBottom: 'calc(64px + env(safe-area-inset-bottom))' }}>
       <Header
         user={currentUser}
-        logoUrl={settings.logoUrl}
+        logoUrl={settings ? settings.logoUrl : undefined}
         onHome={goToRaffles}
         onLogin={() => openAuth(AuthMode.LOGIN, AppView.RAFFLE)}
         onRegister={() => openAuth(AuthMode.REGISTER, AppView.RAFFLE)}

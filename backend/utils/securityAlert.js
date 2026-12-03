@@ -56,6 +56,9 @@ const TYPES = {
     webhook_ip_nao_autorizado: { severity: 'alto', title: 'Webhook de pagamento vindo de IP não autorizado' },
     pagamento_valor_menor: { severity: 'alto', title: 'Confirmação de pagamento com valor menor que o pedido' },
     quantidade_fora_das_opcoes: { severity: 'medio', title: 'Pedido com quantidade de cotas fora das opções do site (pedido alterado por fora)' },
+    // Rifas (painel)
+    rifa_preco_bloqueado: { severity: 'medio', title: 'Tentativa de mudar o preço de uma rifa que já tem compras (bloqueado)' },
+    rifa_sorteio_alterado: { severity: 'alto', title: 'Concurso ou data do sorteio alterados numa rifa que já tem cotas vendidas' },
 };
 
 const RANK = { baixo: 0, medio: 1, alto: 2, critico: 3 };

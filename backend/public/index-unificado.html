@@ -278,7 +278,7 @@
 
                 <section id="createRaffleSection" data-page="rifas" data-optional="1" class="hidden glass rounded-2xl p-6 lg:p-8 scroll-mt-20">
                     <div class="flex justify-between items-start mb-6">
-                        <h2 class="text-xl font-bold text-gray-900"><i class="fas fa-plus-circle text-emerald-600 mr-2"></i>Criar nova rifa</h2>
+                        <h2 id="raffleFormHeading" class="text-xl font-bold text-gray-900"><i class="fas fa-plus-circle text-emerald-600 mr-2"></i>Criar nova rifa</h2>
                         <button id="closeCreateBtn" type="button" class="bg-gray-100 hover:bg-gray-200 text-gray-800 px-4 py-2 rounded-lg"><i class="fas fa-times mr-2"></i>Fechar</button>
                     </div>
                     <form id="createRaffleForm" class="space-y-4">
@@ -290,6 +290,7 @@
                             <div>
                                 <label for="raffleImage" class="block text-gray-700 text-sm font-medium mb-2">Imagem (opcional, até 10MB)</label>
                                 <input type="file" id="raffleImage" accept="image/jpeg,image/png,image/gif,image/webp" class="field text-gray-600">
+                                <p id="imageHint" class="hidden text-gray-500 text-xs mt-1">Deixe vazio para manter a imagem atual.</p>
                             </div>
                         </div>
                         <div>
@@ -311,11 +312,13 @@
                         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                             <div>
                                 <label for="pricePerQuota" class="block text-gray-700 text-sm font-medium mb-2">Preço por cota (R$)</label>
-                                <input type="number" id="pricePerQuota" required min="0.01" step="0.01" value="10.00" class="field">
+                                <input type="number" id="pricePerQuota" required min="0.01" step="0.01" value="10.00" class="field disabled:bg-gray-100 disabled:text-gray-500">
+                                <p id="priceHint" class="hidden text-amber-700 text-xs mt-1"></p>
                             </div>
                             <div>
                                 <label for="totalQuotas" class="block text-gray-700 text-sm font-medium mb-2">Total de cotas</label>
-                                <input type="number" id="totalQuotas" required min="1" max="100000" step="1" value="1000" class="field">
+                                <input type="number" id="totalQuotas" required min="1" max="100000" step="1" value="1000" class="field disabled:bg-gray-100 disabled:text-gray-500">
+                                <p id="totalHint" class="hidden text-gray-500 text-xs mt-1">Não muda depois de criada (as cotas já existem). Para outro total, exclua e crie de novo.</p>
                             </div>
                             <div>
                                 <label for="quickSelectPackages" class="block text-gray-700 text-sm font-medium mb-2">Pacotes rápidos</label>
@@ -324,7 +327,7 @@
                             </div>
                         </div>
                         <button type="submit" id="createRaffleBtn" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 rounded-lg transition-all">
-                            <i class="fas fa-plus-circle mr-2"></i>Criar Rifa
+                            <span id="createRaffleBtnLabel"><i class="fas fa-plus-circle mr-2"></i>Criar Rifa</span>
                         </button>
                     </form>
                     <div id="raffleStatus" class="mt-4"></div>
