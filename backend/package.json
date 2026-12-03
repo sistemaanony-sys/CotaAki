@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node server.js",
+    "build": "echo \"Backend sem etapa de build: o Render so precisa do npm install e do npm start\"",
     "dev": "node --watch server.js",
     "create-admin": "node createAdmin.js",
     "migrate-uploads": "node scripts/migrate-uploads.js",
