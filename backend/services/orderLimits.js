@@ -28,6 +28,18 @@ const maxPerOrder = (totalQuotas) => {
     return Math.min(total, MAX_QUOTAS_PER_ORDER, byPercent);
 };
 
+// Quantidades que o site oferece: os pacotes da rifa ou múltiplos de 10 (botões
+// + e -). Também o máximo por pedido e o que sobrou da rifa, que os botões
+// alcançam quando não são múltiplos de 10. Nada de 1, 2, 3 cotas avulsas.
+const QUANTITY_STEP = 10;
+const isOfferedQuantity = (raffle, quantity, available) => {
+    if (quantity % QUANTITY_STEP === 0) return true;
+    if ((raffle.quickSelectPackages || []).some((p) => Number(p) === quantity)) return true;
+    if (quantity === maxPerOrder(raffle.totalQuotas)) return true;
+    // Sobra da rifa. Acima do que existe, o pedido já falha depois ("Restam apenas N")
+    return quantity >= available;
+};
+
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 const minutesUntil = (date) => Math.max(1, Math.ceil((date.getTime() - Date.now()) / 60000));
@@ -74,4 +86,4 @@ const assertCanOrder = async ({ userId, raffle, quantity }) => {
     }
 };
 
-module.exports = { maxPerOrder, assertCanOrder, MAX_QUOTAS_PER_ORDER, MAX_UNPAID_ORDERS_PER_HOUR, ORDER_PERCENT };
+module.exports = { maxPerOrder, assertCanOrder, isOfferedQuantity, QUANTITY_STEP, MAX_QUOTAS_PER_ORDER, MAX_UNPAID_ORDERS_PER_HOUR, ORDER_PERCENT };

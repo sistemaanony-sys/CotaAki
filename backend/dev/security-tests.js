@@ -491,6 +491,22 @@ function makeCpf(seed) {
         const r = await Raffle.findById(raffleId);
         ok(r.status === 'active' && r.isActive, `rifa ficou ${r.status}/${r.isActive}`);
     });
+    await test('Quantidade fora das opções (3 cotas, alterada por fora do site) → 400 e alarme', async () => {
+        const ip = newIp();
+        const before = await Order.countDocuments({ raffleId });
+        const o = await call('POST', '/api/payment/create-order', { ip, token: customerToken, body: { raffleId, quantity: 3 } });
+        ok(o.status === 400 && /10 em 10/.test(o.data.message), `${o.status} ${JSON.stringify(o.data)}`);
+        ok(await Order.countDocuments({ raffleId }) === before, 'criou pedido com quantidade proibida');
+        await alertOf('quantidade_fora_das_opcoes', { ip });
+    });
+    await test('Máximo por pedido que não é múltiplo de 10 (sobra) continua permitido', async () => {
+        const { isOfferedQuantity, maxPerOrder } = require('../services/orderLimits');
+        const raffle = { totalQuotas: 55, quickSelectPackages: [10, 25] };
+        ok(isOfferedQuantity(raffle, 25, 40), 'pacote 25');
+        ok(isOfferedQuantity(raffle, maxPerOrder(55), 40), `máximo por pedido ${maxPerOrder(55)}`);
+        ok(isOfferedQuantity(raffle, 7, 7), 'últimas 7 cotas');
+        ok(!isOfferedQuantity(raffle, 7, 40), '7 avulsas');
+    });
     await test('Admin desativa e lança o vencedor quando quiser (sem trava de horário)', async () => {
         await Raffle.updateOne({ _id: raffleId }, { $set: { drawDate: new Date(Date.now() + 3600000) } }); // sorteio ainda no futuro
         const close = await call('PATCH', `/api/raffles/${raffleId}/toggle`, { token: panelToken });

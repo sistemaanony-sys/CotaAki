@@ -55,6 +55,7 @@ const TYPES = {
     webhook_forjado: { severity: 'critico', title: 'Webhook de pagamento FALSO (assinatura inválida)' },
     webhook_ip_nao_autorizado: { severity: 'alto', title: 'Webhook de pagamento vindo de IP não autorizado' },
     pagamento_valor_menor: { severity: 'alto', title: 'Confirmação de pagamento com valor menor que o pedido' },
+    quantidade_fora_das_opcoes: { severity: 'medio', title: 'Pedido com quantidade de cotas fora das opções do site (pedido alterado por fora)' },
 };
 
 const RANK = { baixo: 0, medio: 1, alto: 2, critico: 3 };

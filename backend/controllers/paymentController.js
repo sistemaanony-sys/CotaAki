@@ -7,7 +7,7 @@ const User = require('../models/User');
 const Order = require('../models/Order');
 const alphahubService = require('../services/alphahubService');
 const { reservationMs, closeOrder, releaseOrderQuotas, RESERVATION_MINUTES } = require('../services/reservationService');
-const { assertCanOrder, MAX_QUOTAS_PER_ORDER } = require('../services/orderLimits');
+const { assertCanOrder, isOfferedQuantity, QUANTITY_STEP, MAX_QUOTAS_PER_ORDER } = require('../services/orderLimits');
 const { audit } = require('../utils/audit');
 const { raiseAlert } = require('../utils/securityAlert');
 const { normalizeCpf, isValidCpf } = require('../utils/cpf');
@@ -60,6 +60,17 @@ const createOrder = asyncHandler(async (req, res) => {
     if (!raffle || !raffle.isActive || raffle.status !== 'active') {
         res.status(404);
         throw new Error('Rifa não encontrada ou não está disponível para compra');
+    }
+
+    // Só as quantidades que o site oferece (pacotes ou de 10 em 10). Outra
+    // quantidade só chega alterando o pedido por fora do site: vira alarme.
+    if (quantity % QUANTITY_STEP !== 0) {
+        const available = await Quota.countDocuments({ raffleId: raffle._id, status: 'available' });
+        if (!isOfferedQuantity(raffle, quantity, available)) {
+            raiseAlert('quantidade_fora_das_opcoes', { req, user: req.user, detail: `${quantity} cota(s) na rifa ${raffle._id}` });
+            res.status(400);
+            throw new Error(`Escolha um dos pacotes ou uma quantidade de ${QUANTITY_STEP} em ${QUANTITY_STEP} cotas.`);
+        }
     }
 
     // Valor mínimo do PIX no gateway: avisa antes de reservar qualquer cota
