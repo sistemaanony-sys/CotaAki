@@ -82,10 +82,10 @@ const RaffleCard: React.FC<RaffleCardProps> = ({ raffle, onSelect, highlight = f
       </button>
 
       <div className={`p-5 w-full flex flex-col flex-1 ${highlight ? 'md:p-6' : ''}`}>
-        <h3 className={`font-extrabold text-gray-900 leading-snug mb-1 line-clamp-2 ${highlight ? 'text-2xl' : 'text-lg'}`}>{raffle.title}</h3>
-        {raffle.description && <p className="text-gray-500 text-sm mb-3 line-clamp-2">{raffle.description}</p>}
+        <h3 className={`font-extrabold text-gray-900 leading-snug mb-1 line-clamp-2 text-center ${highlight ? 'text-2xl' : 'text-lg'}`}>{raffle.title}</h3>
+        {raffle.description && <p className="text-gray-500 text-sm mb-3 line-clamp-2 text-center">{raffle.description}</p>}
 
-        <div className="mb-3">
+        <div className="mb-3 text-center">
           <span className="text-2xl font-extrabold text-emerald-600">{RaffleService.formatPrice(raffle.pricePerQuota)}</span>
           <span className="text-gray-500 text-sm ml-1">por cota</span>
         </div>
