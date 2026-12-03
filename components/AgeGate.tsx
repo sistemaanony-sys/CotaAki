@@ -70,9 +70,6 @@ const AgeGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
             </>
           ) : (
             <>
-              <span className="inline-flex items-center justify-center w-14 h-14 mx-auto mb-4 rounded-full bg-gray-900 text-white text-lg font-extrabold">
-                {MIN_AGE}+
-              </span>
               <h2 id="age-gate-title" className="text-xl font-extrabold text-gray-900 mb-2">Você tem {MIN_AGE} anos ou mais?</h2>
               <p id="age-gate-desc" className="text-gray-600 mb-6">
                 Para acessar o site e participar das rifas é preciso ter pelo menos {MIN_AGE} anos.
