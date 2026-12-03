@@ -447,11 +447,11 @@ function makeCpf(seed) {
         const raw = JSON.stringify(payload);
         return { raw, sig: crypto.createHmac('sha256', process.env.ALPHAHUB_WEBHOOK_SECRET).update(raw).digest('hex') };
     };
-    async function createRaffleApi(drawInMs) {
+    async function createRaffleApi(drawInMs, totalQuotas = 100) {
         const fd = new FormData();
         fd.append('title', 'Rifa do Teste');
         fd.append('pricePerQuota', '1');
-        fd.append('totalQuotas', '100');
+        fd.append('totalQuotas', String(totalQuotas));
         fd.append('federalContest', '6123');
         fd.append('drawDate', new Date(Date.now() + drawInMs).toISOString());
         const res = await fetch(`${BASE}/api/admin/create-raffle`, { method: 'POST', headers: { Authorization: `Bearer ${panelToken}`, 'X-Forwarded-For': newIp() }, body: fd });
@@ -466,6 +466,17 @@ function makeCpf(seed) {
         ok(t.status === 200, `ativar: ${t.status} ${JSON.stringify(t.data)}`);
         const pub = await call('GET', `/api/raffles/${raffleId}`);
         ok(pub.data.data.drawDate && pub.data.data.salesCloseAt === undefined, JSON.stringify(pub.data.data));
+    });
+    await test('Rifa grande: cotas gravadas em lotes, todas certas (100 mil de uma vez derrubavam o servidor)', async () => {
+        const r = await createRaffleApi(20 * 60000, 12001); // 3 lotes, o último com 1 cota
+        ok(r.status === 201, `${r.status} ${JSON.stringify(r.data)}`);
+        const id = new mongoose.Types.ObjectId(r.data.data.id);
+        const total = await Quota.countDocuments({ raffleId: id, status: 'available' });
+        ok(total === 12001, `gerou ${total} cotas`);
+        const [first, last] = await Promise.all(['00001', '12001'].map((number) => Quota.findOne({ raffleId: id, number })));
+        ok(first && last && last.createdAt && last.status === 'available', 'primeira/última cota faltando ou incompleta');
+        await Quota.deleteMany({ raffleId: id });
+        await Raffle.deleteOne({ _id: id });
     });
     await test('Reservou, vendas fecharam, pagou DEPOIS → não recebe número (reembolso)', async () => {
         const o = await call('POST', '/api/payment/create-order', { token: customerToken, body: { raffleId, quantity: 10 } });

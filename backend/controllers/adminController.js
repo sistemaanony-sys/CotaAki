@@ -515,6 +515,9 @@ const parsePackages = (raw, totalQuotas) => {
     return packages.length ? packages : DEFAULT_PACKAGES.filter((p) => p <= totalQuotas);
 };
 
+// Quantas cotas vão para o banco por vez ao criar uma rifa (memória baixa e constante)
+const QUOTA_BATCH = 5000;
+
 // @desc    Cria uma rifa (com imagem opcional) e gera todas as suas cotas
 // @route   POST /api/admin/create-raffle
 // @access  Private/Admin
@@ -592,12 +595,25 @@ const createRaffle = asyncHandler(async (req, res) => {
         await session.withTransaction(async () => {
             const [raffle] = await Raffle.create([raffleData], { session });
 
-            const quotas = Array.from({ length: quotasNum }, (_, i) => ({
-                raffleId: raffle._id,
-                number: String(i + 1).padStart(width, '0'),
-                status: 'available',
-            }));
-            await Quota.insertMany(quotas, { session });
+            // Cotas gravadas direto pelo driver e em lotes. Pelo Mongoose, 100 mil
+            // cotas viravam 100 mil documentos completos na memória de uma vez e o
+            // Render derrubava o servidor por falta de memória (erro 502 no painel).
+            const now = new Date();
+            for (let first = 1; first <= quotasNum; first += QUOTA_BATCH) {
+                const last = Math.min(first + QUOTA_BATCH - 1, quotasNum);
+                const batch = [];
+                for (let n = first; n <= last; n += 1) {
+                    batch.push({
+                        raffleId: raffle._id,
+                        number: String(n).padStart(width, '0'),
+                        status: 'available',
+                        createdAt: now,
+                        updatedAt: now,
+                        __v: 0,
+                    });
+                }
+                await Quota.collection.insertMany(batch, { session, ordered: true });
+            }
 
             createdRaffle = raffle;
         });
