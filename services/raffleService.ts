@@ -19,14 +19,6 @@ class RaffleService {
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
   }
 
-  static formatDate(dateString: string): string {
-    return new Date(dateString).toLocaleDateString('pt-BR', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    });
-  }
-
   static getRaffleStatus(raffle: Pick<Raffle, 'availableQuotas' | 'progressPercentage'>): string {
     if (raffle.availableQuotas <= 0) return 'Esgotada';
     if (raffle.progressPercentage >= 75) return 'Quase esgotada';

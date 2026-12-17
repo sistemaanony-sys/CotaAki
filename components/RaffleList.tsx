@@ -142,7 +142,6 @@ const RaffleCard: React.FC<RaffleCardProps> = ({ raffle, onSelect, highlight = f
         >
           {soldOut ? 'Ver rifa' : 'Escolher outra quantidade'}
         </button>
-        <p className="text-[11px] text-gray-400 text-center mt-2">Criada em {RaffleService.formatDate(raffle.createdAt)}</p>
       </div>
     </article>
   );
