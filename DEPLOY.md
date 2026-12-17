@@ -29,6 +29,7 @@ Nunca cole senhas ou chaves no código nem no chat: só nos painéis dos serviç
 | `CORS_ORIGINS` | `https://<seu-site>` (sem `/` no fim; vários separados por vírgula) | endereço do site (passo 3) |
 | `TURNSTILE_SECRET_KEY` | Secret Key do Turnstile | Cloudflare → Turnstile (passo 3.5) |
 | `ALPHAHUB_WEBHOOK_SECRET` | `whsec_...` | AlphaHub → webhook (passo 4) — obrigatória quando há `ALPHAHUB_SECRET_KEY` |
+| `PUSHINPAY_TOKEN` e `PUSHINPAY_WEBHOOK_TOKEN` | token da API e segredo do webhook | obrigatórias quando `PAYMENT_GATEWAY=pushinpay` (passo 4.1) |
 
 **Para vender e para os e-mails:**
 
@@ -165,6 +166,40 @@ Como funciona:
   sozinho**: aparece no log/auditoria (`med_cancelado`) para você resolver com o cliente.
 - O PIX da AlphaHub vale **30 minutos**. Use `RESERVATION_MINUTES=30` para a reserva durar o mesmo
   tempo (menos pagamentos atrasados indo para a lista de reembolso).
+
+## 4.1. Gateway de pagamento PushinPay
+
+A troca de gateway é **uma variável**: `PAYMENT_GATEWAY=pushinpay` faz os pedidos **novos** saírem
+pela PushinPay. Cada pedido guarda o gateway em que foi gerado: os pedidos antigos da AlphaHub
+continuam sendo confirmados e estornados pela AlphaHub. **Mantenha as variáveis da AlphaHub no
+Render por pelo menos 30 dias depois da troca** (estornos e MED de compras antigas chegam por lá).
+
+1. **Conta**: a conta PushinPay precisa estar **aprovada e nominal**. Contas abertas a partir de
+   01/12/2026 só recebem depois de concluir *Conta Nominal* no painel da PushinPay. Antes disso a API
+   responde "Vendas suspensas" e nenhum PIX é gerado (o painel do site mostra o alarme
+   "O gateway de pagamento recusou gerar PIX").
+2. **Render → Environment**: `PUSHINPAY_TOKEN` (token da API, *Integrações*) e `PUSHINPAY_WEBHOOK_TOKEN`
+   (segredo longo e aleatório). Por último, `PAYMENT_GATEWAY=pushinpay`.
+3. **Webhook no painel da PushinPay** (*Configurações → Integrações → Webhooks → Adicionar*):
+   URL **`https://<backend>.onrender.com/api/payment/webhook/pushinpay`** (o endereço do **backend**,
+   não o do site), ligue **"Usar Authorization"** e cole o mesmo valor de `PUSHINPAY_WEBHOOK_TOKEN`.
+   Cadastre um webhook para cada tipo de evento que o painel oferecer (ex.: MED). O painel testa a URL
+   antes de salvar: ela responde 200 quando o Authorization está certo.
+   Cada cobrança também é criada com a própria `webhook_url` (com o segredo), então a confirmação de
+   pagamento funciona mesmo sem webhook no painel.
+
+Como funciona:
+- PIX gerado com `POST /api/pix/cashIn`, valor em **centavos** (mínimo R$ 0,50). Não precisa de CPF.
+- **Consulta ao gateway**: a PushinPay só autoriza **uma consulta por minuto** e pode bloquear a conta
+  se passar disso. Por isso a confirmação é pelo **webhook**; o site só consulta quando o cliente toca
+  em **"Já paguei"**, no máximo uma vez a cada 65 s por cobrança.
+- O webhook não tem assinatura: ele só é aceito com o segredo (cabeçalho `Authorization` ou `?token=`
+  na URL). Sem o segredo: 401 e alarme **crítico** no painel. O valor pago (centavos) precisa cobrir o
+  pedido. `paid` entrega as cotas; `expired`/`canceled` cancelam o pedido pendente; estorno/MED
+  retiram as cotas; qualquer aviso desconhecido vira alarme para conferir no painel da PushinPay.
+- **Aviso obrigatório** (Termos de Uso da PushinPay, item 4.10): a tela do PIX mostra
+  "A PUSHIN PAY atua exclusivamente como processadora de pagamentos...". Não remova: sem ele a conta
+  pode ser bloqueada.
 
 ## 4.2. Recuperação de conta (e-mail e WhatsApp)
 

@@ -5,7 +5,7 @@ const Quota = require('../models/Quota');
 const Raffle = require('../models/Raffle');
 const User = require('../models/User');
 const Order = require('../models/Order');
-const alphahubService = require('../services/alphahubService');
+const { activeGateway, gatewayOf, serviceFor, processorNotice } = require('../services/paymentGateway');
 const { reservationMs, closeOrder, releaseOrderQuotas, RESERVATION_MINUTES } = require('../services/reservationService');
 const { assertCanOrder, isOfferedQuantity, QUANTITY_STEP, MAX_QUOTAS_PER_ORDER } = require('../services/orderLimits');
 const { audit } = require('../utils/audit');
@@ -73,8 +73,12 @@ const createOrder = asyncHandler(async (req, res) => {
         }
     }
 
+    // Gateway que vai gerar este PIX (PAYMENT_GATEWAY no Render). Fica gravado no pedido.
+    const gateway = activeGateway();
+    const gatewayService = serviceFor(gateway);
+
     // Valor mínimo do PIX no gateway: avisa antes de reservar qualquer cota
-    const minPix = alphahubService.MIN_PIX_AMOUNT;
+    const minPix = gatewayService.MIN_PIX_AMOUNT;
     if (Math.round(raffle.pricePerQuota * quantity * 100) / 100 < minPix) {
         const minQuotas = Math.ceil(minPix / raffle.pricePerQuota - 1e-9);
         res.status(400);
@@ -165,7 +169,7 @@ const createOrder = asyncHandler(async (req, res) => {
             // transactionId fica vazio até o gateway responder (etapa 2)
             await Order.create([{
                 _id: orderId, userId, raffleId: raffle._id, quantity, unitPrice, amount,
-                numbers, status: 'pending', transactionId: null, expiresAt,
+                numbers, status: 'pending', gateway, transactionId: null, expiresAt,
             }], { session });
 
             await session.commitTransaction();
@@ -197,7 +201,7 @@ const createOrder = asyncHandler(async (req, res) => {
     // ---------- Etapa 2: PIX (gateway chamado UMA única vez) ----------
     let pix;
     try {
-        pix = await alphahubService.generatePixPayment({
+        pix = await gatewayService.generatePixPayment({
             amount,
             customer: { name: buyer.name, email: buyer.email, phone: buyer.phone, document: cpf },
             productName: `Rifa: ${raffle.title}`.slice(0, 120),
@@ -206,6 +210,14 @@ const createOrder = asyncHandler(async (req, res) => {
     } catch (error) {
         // Sem PIX não existe pedido: as cotas voltam ao estoque na hora
         await closeOrder(orderId, 'cancelled').catch(() => {});
+        // Conta do gateway recusando cobranças (ex.: "Vendas suspensas"): ninguém
+        // consegue comprar. Alarme no painel (um só, mesmo com vários clientes).
+        if (error.gatewayReason) {
+            raiseAlert('gateway_recusou_pix', {
+                ip: 'gateway',
+                detail: `${gateway}: ${error.gatewayReason} (HTTP ${error.gatewayStatus}). Os clientes não conseguem gerar PIX.`,
+            });
+        }
         res.status(error.status || 502);
         throw error;
     }
@@ -230,6 +242,8 @@ const createOrder = asyncHandler(async (req, res) => {
         totalAmount: amount,
         expiresAt,
         reservationMinutes: RESERVATION_MINUTES,
+        // Aviso que o gateway exige mostrar antes do pagamento (PushinPay)
+        processorNotice: processorNotice(gateway),
     });
 });
 
@@ -569,6 +583,144 @@ const handleWebhook = asyncHandler(async (req, res) => {
     });
 });
 
+// ===================== PushinPay =====================
+// Status da PushinPay: created (aguardando), paid, expired/canceled. Estorno e
+// MED não têm formato documentado: os nomes abaixo cobrem as variações comuns;
+// qualquer outro aviso ligado a um pedido vira alarme para o admin conferir.
+const PP_PAID = new Set(['paid', 'approved', 'completed']);
+const PP_PENDING = new Set(['created', 'pending', 'waiting']);
+const PP_FAILED = new Set(['expired', 'canceled', 'cancelled', 'failed']);
+const PP_REFUND = new Set(['refunded', 'refund', 'chargeback', 'med', 'estornado', 'devolvido', 'reversed', 'infraction', 'infracao']);
+
+// Compara segredos sem vazar o tamanho/tempo (hash dos dois lados)
+const sameSecret = (a, b) => {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+    const ha = crypto.createHash('sha256').update(a).digest();
+    const hb = crypto.createHash('sha256').update(b).digest();
+    return crypto.timingSafeEqual(ha, hb);
+};
+
+// O segredo pode vir no cabeçalho (opção "Usar Authorization" do painel da
+// PushinPay) ou na URL da cobrança (?token=..., montada pelo próprio sistema).
+const pushinpayTokenOk = (req, expected) => {
+    const auth = String(req.headers.authorization || '').trim();
+    const fromHeader = auth.replace(/^(Bearer|Token)\s+/i, '');
+    const fromQuery = typeof req.query.token === 'string' ? req.query.token : '';
+    const fromCustom = typeof req.headers['x-webhook-token'] === 'string' ? req.headers['x-webhook-token'] : '';
+    return sameSecret(fromHeader, expected) || sameSecret(auth, expected) || sameSecret(fromQuery, expected) || sameSecret(fromCustom, expected);
+};
+
+// @desc    Webhook da PushinPay (mudança de status de uma cobrança)
+// @route   POST /api/payment/webhook/pushinpay
+// @access  Public (protegido pelo segredo PUSHINPAY_WEBHOOK_TOKEN)
+const handlePushinpayWebhook = asyncHandler(async (req, res) => {
+    const expected = process.env.PUSHINPAY_WEBHOOK_TOKEN;
+    if (!expected) {
+        console.error('[webhook pushinpay] PUSHINPAY_WEBHOOK_TOKEN não configurado');
+        res.status(500);
+        throw new Error('Webhook não configurado');
+    }
+    if (!pushinpayTokenOk(req, expected)) {
+        const id = req.body && (req.body.id || req.body.transaction_id);
+        console.warn(`[webhook pushinpay] segredo ${req.headers.authorization || req.query.token ? 'ERRADO' : 'AUSENTE'} vindo de ${req.ip}`);
+        raiseAlert('webhook_forjado', {
+            req,
+            detail: `Aviso de pagamento PushinPay com segredo ${req.headers.authorization || req.query.token ? 'ERRADO' : 'AUSENTE'}${id ? ` (transação ${String(id).slice(0, 80)})` : ''}. Nada foi entregue. Se for a PushinPay de verdade, confira o PUSHINPAY_WEBHOOK_TOKEN no Render e o "Authorization" do webhook no painel da PushinPay.`,
+        });
+        res.status(401);
+        throw new Error('Webhook não autorizado');
+    }
+
+    // JSON ou formulário; alguns envios vêm dentro de "data"
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const p = body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : body;
+    const transactionId = p.id || p.transaction_id || p.transactionId;
+    const status = String(p.status || p.event || body.event || body.type || '').toLowerCase();
+
+    // Teste do painel da PushinPay ("a URL deverá retornar HTTP 200") ou aviso
+    // sem transação: confirma o recebimento e não faz nada.
+    if (!transactionId) {
+        console.log(`[webhook pushinpay] aviso sem transação recebido (status "${status || '-'}") — respondido 200`);
+        return res.status(200).json({ success: true, message: 'Recebido' });
+    }
+
+    // O pedido é localizado no NOSSO banco. Números e cliente nunca vêm do aviso.
+    const order = await Order.findOne({ transactionId: String(transactionId) });
+    if (!order) {
+        // Transação de outro sistema na mesma conta (ou teste): 200 para a PushinPay não reenviar
+        console.warn(`[webhook pushinpay] transação ${String(transactionId).slice(0, 80)} não é de nenhum pedido (status ${status || '-'})`);
+        return res.status(200).json({ success: true, message: 'Transação não encontrada neste site' });
+    }
+    if (gatewayOf(order) !== 'pushinpay') {
+        console.warn(`[webhook pushinpay] pedido ${order._id} é do gateway ${gatewayOf(order)} — aviso ignorado`);
+        return res.status(200).json({ success: true, message: 'Pedido de outro gateway' });
+    }
+
+    if (PP_REFUND.has(status)) {
+        const result = await revokeOrder(order._id);
+        if (result.alreadyRefunded) {
+            return res.status(200).json({ success: true, message: 'Estorno já processado anteriormente' });
+        }
+        const detail = `pedido ${order._id}: ${result.wasPaid ? `${result.revoked} cota(s) devolvida(s) ao estoque` : 'reserva liberada'}`
+            + `${result.frozen ? ' — rifa já sorteada, resultado mantido' : ''}${result.winnerHit ? ' — ATENÇÃO: ESTORNO DO NÚMERO VENCEDOR' : ''}`;
+        (result.winnerHit ? console.error : console.warn)(`[webhook pushinpay] estorno (${status}) ${detail}`);
+        audit('pagamento_estornado', { req, status: 200, detail: `PushinPay ${status}: ${detail}` });
+        return res.status(200).json({ success: true, message: `Estorno registrado: ${detail}` });
+    }
+    if (PP_FAILED.has(status)) {
+        const closed = await closeOrder(order._id, 'cancelled');
+        // Pedido já pago recebendo "cancelado": não retira cotas sem estorno explícito
+        if (!closed && order.status === 'paid') {
+            console.warn(`[webhook pushinpay] status "${status}" recebido para o pedido ${order._id} já pago — nada alterado; confira no painel da PushinPay`);
+            raiseAlert('pagamento_evento_desconhecido', {
+                ip: 'gateway',
+                detail: `PushinPay avisou "${status}" para o pedido ${order._id}, que já estava PAGO. Nada foi alterado: confira no painel da PushinPay se houve estorno ou MED.`,
+            });
+        }
+        return res.status(200).json({ success: true, message: `Pagamento ${status}: ${closed ? 'pedido cancelado' : 'nada a cancelar'}` });
+    }
+    if (PP_PENDING.has(status)) {
+        return res.status(200).json({ success: true, message: `Status recebido: ${status}` });
+    }
+    if (!PP_PAID.has(status)) {
+        // Ex.: aviso de MED num formato que o sistema não conhece: o admin confere à mão
+        raiseAlert('pagamento_evento_desconhecido', {
+            ip: 'gateway',
+            detail: `PushinPay mandou "${status || 'sem status'}" para o pedido ${order._id} (${order.status}). Nada foi alterado: confira no painel da PushinPay.`,
+        });
+        return res.status(200).json({ success: true, message: `Status recebido: ${status || '-'}` });
+    }
+
+    // Pago: o valor (em CENTAVOS) precisa cobrir o pedido. O preço é o do NOSSO banco.
+    const cents = Number(p.value ?? p.amount);
+    if (!Number.isFinite(cents)) {
+        console.error(`[webhook pushinpay] pagamento do pedido ${order._id} sem valor válido (${p.value}) — NÃO entregue`);
+        res.status(422);
+        throw new Error('Webhook sem o valor pago');
+    }
+    const paid = cents / 100;
+    if (paid + 0.009 < order.amount) {
+        console.error(`[webhook pushinpay] valor pago (${paid}) menor que o do pedido ${order._id} (${order.amount})`);
+        audit('pagamento_valor_menor', { req, status: 409, detail: `pedido ${order._id}: pago ${paid}, devido ${order.amount}` });
+        raiseAlert('pagamento_valor_menor', { req, detail: `Pedido ${order._id} (PushinPay): pago R$ ${paid}, devido R$ ${order.amount}. Cotas NÃO entregues.` });
+        res.status(409);
+        throw new Error('Valor pago menor que o valor do pedido');
+    }
+
+    const result = await deliverOrder(order._id, String(transactionId));
+    if (result.alreadyPaid) {
+        return res.status(200).json({ success: true, message: 'Pagamento já processado anteriormente' });
+    }
+    if (result.refunded) {
+        console.warn(`[webhook pushinpay] aprovação recebida para o pedido ${order._id} já estornado — ignorada`);
+        return res.status(200).json({ success: true, message: 'Pedido estornado: aprovação ignorada' });
+    }
+    if (result.order.shortfall > 0) {
+        console.error(`[webhook pushinpay] ATENÇÃO: pedido ${order._id} pago mas faltaram ${result.order.shortfall} cota(s) — reembolsar o cliente`);
+    }
+    res.status(200).json({ success: true, message: `Pagamento confirmado: ${result.delivered} cota(s) vendida(s)` });
+});
+
 // Formato do pedido devolvido ao próprio cliente
 const formatMyOrder = (order) => {
     const payable = order.status === 'pending' && order.expiresAt > new Date();
@@ -588,48 +740,65 @@ const formatMyOrder = (order) => {
         pixCopyPaste: payable ? order.pixCopyPaste || null : null,
         pixQRCode: payable ? order.pixQRCode || null : null,
         reservationMinutes: RESERVATION_MINUTES,
+        // Aviso que o gateway exige mostrar antes do pagamento (PushinPay)
+        processorNotice: payable ? processorNotice(gatewayOf(order)) : null,
     };
 };
 
-// Confirmação sem depender do webhook: enquanto o cliente está na tela do PIX
-// (ela consulta o pedido a cada 5 s), o servidor pergunta à própria AlphaHub,
-// com a chave secreta, se a cobrança foi paga. Serve para webhook perdido e
-// para rodar no computador (localhost), onde o webhook da AlphaHub não chega.
-// No máximo uma consulta a cada 10 s por pedido.
-const GATEWAY_CHECK_MS = 10000;
+// Confirmação sem depender do webhook (webhook perdido, ou rodando no computador,
+// onde o webhook não chega): o servidor pergunta ao próprio gateway, com a chave
+// secreta, se a cobrança foi paga.
+//  - AlphaHub: automática enquanto o cliente está na tela do PIX (que consulta o
+//    pedido a cada 5 s), no máximo uma consulta a cada 10 s por pedido.
+//  - PushinPay: SÓ quando o cliente toca em "Já paguei" (?check=1) e no máximo
+//    uma consulta a cada 65 s por transação. A PushinPay só autoriza uma consulta
+//    por minuto e pode BLOQUEAR a conta se passar disso.
+const GATEWAY_CHECK_MS = { alphahub: 10000, pushinpay: 65000 };
 const lastGatewayCheck = new Map();
 
-const reconcileWithGateway = async (order) => {
-    if (order.status !== 'pending' || !order.transactionId) return order;
-    const key = String(order._id);
+// { order, check }: check = 'done' | 'wait' (com retryInSec) | 'skipped'
+const reconcileWithGateway = async (order, { force = false } = {}) => {
+    if (order.status !== 'pending' || !order.transactionId) return { order, check: 'skipped' };
+    const gateway = gatewayOf(order);
+    if (gateway === 'pushinpay' && !force) return { order, check: 'skipped' };
+
+    const key = `${gateway}:${order.transactionId}`;
     const now = Date.now();
-    if (now - (lastGatewayCheck.get(key) || 0) < GATEWAY_CHECK_MS) return order;
-    if (lastGatewayCheck.size > 10000) lastGatewayCheck.clear();
+    const interval = GATEWAY_CHECK_MS[gateway] || 10000;
+    const last = lastGatewayCheck.get(key) || 0;
+    if (now - last < interval) return { order, check: 'wait', retryInSec: Math.ceil((interval - (now - last)) / 1000) };
+    if (lastGatewayCheck.size > 10000) {
+        for (const [k, t] of lastGatewayCheck) if (now - t > 120000) lastGatewayCheck.delete(k);
+    }
     lastGatewayCheck.set(key, now);
 
-    const tx = await alphahubService.getTransaction(order.transactionId).catch(() => null);
-    if (!tx) return order;
+    const tx = await serviceFor(gateway).getTransaction(order.transactionId).catch(() => null);
+    if (!tx) return { order, check: 'done' };
 
+    // Valor pago em reais (AlphaHub manda reais; PushinPay, centavos)
+    const paid = gateway === 'pushinpay' ? tx.valueCents / 100 : tx.amount;
+    const isPaid = gateway === 'pushinpay' ? PP_PAID.has(tx.status) : PAID_STATUSES.has(tx.status);
+    const isFailed = gateway === 'pushinpay' ? PP_FAILED.has(tx.status) : FAILED_STATUSES.has(tx.status);
     try {
-        if (PAID_STATUSES.has(tx.status)) {
-            if (!Number.isFinite(tx.amount) || tx.amount + 0.009 < order.amount) {
-                console.error(`[pagamento] AlphaHub diz pago, mas o valor (${tx.amount}) não cobre o pedido ${order._id} (${order.amount}) — NÃO entregue`);
-                return order;
+        if (isPaid) {
+            if (!Number.isFinite(paid) || paid + 0.009 < order.amount) {
+                console.error(`[pagamento] ${gateway} diz pago, mas o valor (${paid}) não cobre o pedido ${order._id} (${order.amount}) — NÃO entregue`);
+                return { order, check: 'done' };
             }
             const result = await deliverOrder(order._id, order.transactionId);
             if (result && !result.alreadyPaid && !result.refunded) {
-                console.log(`[pagamento] pedido ${order._id} confirmado por consulta à AlphaHub: ${result.delivered} cota(s)`);
+                console.log(`[pagamento] pedido ${order._id} confirmado por consulta ao gateway ${gateway}: ${result.delivered} cota(s)`);
             }
-        } else if (FAILED_STATUSES.has(tx.status)) {
+        } else if (isFailed) {
             await closeOrder(order._id, 'cancelled');
         } else {
-            return order;
+            return { order, check: 'done' };
         }
     } catch (error) {
         console.error(`[pagamento] falha ao aplicar a consulta do pedido ${order._id}: ${error.message}`);
-        return order;
+        return { order, check: 'done' };
     }
-    return Order.findById(order._id).select('+pixCopyPaste +pixQRCode');
+    return { order: await Order.findById(order._id).select('+pixCopyPaste +pixQRCode'), check: 'done' };
 };
 
 // @desc    Situação de UM pedido do cliente logado (a tela de pagamento consulta
@@ -646,10 +815,16 @@ const getMyOrder = asyncHandler(async (req, res) => {
         res.status(404);
         throw new Error('Pedido não encontrado');
     }
+    // ?check=1 = o cliente tocou em "Já paguei": pode consultar o gateway agora
+    let gatewayCheck = 'skipped';
+    let retryInSec;
     if (order.status === 'pending' && order.expiresAt > new Date()) {
-        order = (await reconcileWithGateway(order)) || order;
+        const r = await reconcileWithGateway(order, { force: req.query.check === '1' });
+        order = r.order || order;
+        gatewayCheck = r.check;
+        retryInSec = r.retryInSec;
     }
-    res.json({ success: true, data: formatMyOrder(order) });
+    res.json({ success: true, data: { ...formatMyOrder(order), gatewayCheck, ...(retryInSec ? { retryInSec } : {}) } });
 });
 
 // @desc    Pedidos do cliente logado ainda aguardando pagamento (com o PIX),
@@ -669,4 +844,6 @@ const getMyPendingOrders = asyncHandler(async (req, res) => {
     res.json({ success: true, data: orders.map(formatMyOrder) });
 });
 
-module.exports = { createOrder, handleWebhook, deliverOrder, revokeOrder, getMyOrder, getMyPendingOrders };
+module.exports = {
+    createOrder, handleWebhook, handlePushinpayWebhook, deliverOrder, revokeOrder, getMyOrder, getMyPendingOrders,
+};

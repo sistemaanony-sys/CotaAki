@@ -6,6 +6,8 @@ interface PixBoxProps {
   pixCopyPaste: string;
   pixQRCode?: string | null;
   expiresAt?: string | null;
+  // Aviso que o gateway exige mostrar antes do pagamento (PushinPay, Termos item 4.10)
+  processorNotice?: string | null;
 }
 
 // O gateway pode devolver a imagem do QR em base64 (com ou sem prefixo data:).
@@ -23,7 +25,7 @@ const formatRemaining = (ms: number): string => {
 };
 
 // QR Code + "copia e cola" + contagem regressiva do prazo de pagamento
-const PixBox: React.FC<PixBoxProps> = ({ pixCopyPaste, pixQRCode, expiresAt }) => {
+const PixBox: React.FC<PixBoxProps> = ({ pixCopyPaste, pixQRCode, expiresAt, processorNotice }) => {
   const [qrSrc, setQrSrc] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -100,6 +102,11 @@ const PixBox: React.FC<PixBoxProps> = ({ pixCopyPaste, pixQRCode, expiresAt }) =
         </button>
       </div>
       {copied && <p className="text-xs text-emerald-700 mb-2" role="status">Código copiado!</p>}
+      {processorNotice && (
+        <p className="text-[11px] leading-snug text-gray-600 bg-gray-50 border border-gray-200 rounded-lg p-2 mt-2 text-left">
+          <i className="fa-solid fa-circle-info mr-1 text-gray-500"></i>{processorNotice}
+        </p>
+      )}
     </div>
   );
 };

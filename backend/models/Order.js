@@ -24,6 +24,9 @@ const orderSchema = mongoose.Schema({
     revokedCount: { type: Number, default: 0 },
     // Trocas de número reservado feitas pelo próprio cliente (limitadas por pedido)
     swapCount: { type: Number, default: 0 },
+    // Gateway em que o PIX foi gerado. Pedidos antigos (sem o campo) são da AlphaHub:
+    // a confirmação, a consulta e o estorno de cada pedido usam sempre o gateway dele.
+    gateway: { type: String, enum: ['alphahub', 'pushinpay', null], default: null },
     transactionId: { type: String, default: null },
     // Código PIX do pedido: permite ao cliente voltar e pagar depois de sair da
     // tela de pagamento. Só é devolvido ao DONO do pedido, e só enquanto pendente.

@@ -44,13 +44,35 @@ function makeCpf(seed) {
     const { MongoMemoryReplSet, MongoBinary } = require('mongodb-memory-server-core');
     const rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' }, binary: { systemBinary: await MongoBinary.getPath() } });
 
-    // ---------- Gateway PIX falso ----------
+    // ---------- Gateway PIX falso (AlphaHub e PushinPay) ----------
     let txN = 0;
+    // PushinPay falsa: cobranças criadas, situação de cada uma, consultas recebidas
+    const pp = { cashIns: [], tx: new Map(), getHits: 0, suspended: false, lastAuth: '' };
     const gateway = http.createServer((rq, rsp) => {
         let b = '';
         rq.on('data', (c) => { b += c; });
         rq.on('end', () => {
             rsp.setHeader('Content-Type', 'application/json');
+            if (rq.method === 'POST' && rq.url === '/api/pix/cashIn') {
+                pp.lastAuth = rq.headers.authorization || '';
+                if (pp.suspended) {
+                    rsp.statusCode = 400;
+                    return rsp.end(JSON.stringify({ error: 'Vendas suspensas: contas abertas a partir de 01/12/2026 precisam ser nominais para receber pagamentos.' }));
+                }
+                const p = JSON.parse(b || '{}');
+                txN += 1;
+                const id = `9c29870c-0000-4000-8000-${String(txN).padStart(12, '0')}`;
+                pp.cashIns.push(p);
+                pp.tx.set(id, { status: 'created', value: p.value });
+                return rsp.end(JSON.stringify({ id, qr_code: `EMV-PP-${txN}`, status: 'created', value: p.value, qr_code_base64: 'data:image/png;base64,iVBORw0KGgo=', webhook_url: p.webhook_url || null }));
+            }
+            const ppGet = rq.method === 'GET' && rq.url.match(/^\/api\/transactions\/(.+)$/);
+            if (ppGet) {
+                pp.getHits += 1;
+                const t = pp.tx.get(decodeURIComponent(ppGet[1]));
+                if (!t) { rsp.statusCode = 404; return rsp.end('[]'); }
+                return rsp.end(JSON.stringify({ id: ppGet[1], status: t.status, value: String(t.value) }));
+            }
             if (rq.method === 'POST' && rq.url === '/api/pix') {
                 const p = JSON.parse(b || '{}');
                 txN += 1;
@@ -72,6 +94,11 @@ function makeCpf(seed) {
         ALPHAHUB_WEBHOOK_SECRET: `whsec_${crypto.randomBytes(16).toString('hex')}`,
         ALPHAHUB_SECRET_KEY: 'sk_test_falsa',
         ALPHAHUB_API_URL: `http://127.0.0.1:${gateway.address().port}/api`,
+        // PushinPay configurada, mas os pedidos novos só vão para ela com PAYMENT_GATEWAY=pushinpay
+        PUSHINPAY_TOKEN: '75717|token-de-teste',
+        PUSHINPAY_API_URL: `http://127.0.0.1:${gateway.address().port}/api`,
+        PUSHINPAY_WEBHOOK_TOKEN: crypto.randomBytes(24).toString('hex'),
+        PAYMENT_GATEWAY: '',
         REQUIRE_ADMIN_2FA: 'true',
         SMTP_HOST: '', SMTP_USER: '', SMTP_PASS: '',
         TURNSTILE_SECRET_KEY: '',
@@ -439,6 +466,153 @@ function makeCpf(seed) {
         const a = await alertOf('webhook_forjado', { ip });
         ok(a.severity === 'critico', a.severity);
     });
+
+    console.log('\n== 8b. Pagamento PushinPay (gateway novo) ==');
+    await clearLimits();
+    panelToken = await panelLogin(adminPw);
+    const PP_HOOK = '/api/payment/webhook/pushinpay';
+    const ppToken = process.env.PUSHINPAY_WEBHOOK_TOKEN;
+    const ppPost = (body, { query = '', headers = {}, form = false, ip } = {}) => {
+        if (!form) return call('POST', `${PP_HOOK}${query}`, { body, headers, ip });
+        return fetch(`${BASE}${PP_HOOK}${query}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Forwarded-For': ip || newIp(), ...headers },
+            body: new URLSearchParams(body).toString(),
+        }).then(async (res) => ({ status: res.status, data: await res.json().catch(() => null) }));
+    };
+    const ppCustomer = async (seed, name) => {
+        const reg = await call('POST', '/api/auth/register', { body: { name, email: `pp${seed}@exemplo.com`, phone: `2198877${String(seed).padStart(4, '0')}`, cpf: makeCpf(555000 + seed), password: `SenhaForte${seed}!Pp` } });
+        ok(reg.status === 201, `cadastro ${reg.status} ${JSON.stringify(reg.data)}`);
+        return reg.data.data.token;
+    };
+    const ppFd = new FormData();
+    ppFd.append('title', 'Rifa PushinPay'); ppFd.append('pricePerQuota', '1'); ppFd.append('totalQuotas', '100');
+    ppFd.append('federalContest', '6124'); ppFd.append('drawDate', new Date(Date.now() + 86400000).toISOString());
+    const ppRaffleRes = await fetch(`${BASE}/api/admin/create-raffle`, { method: 'POST', headers: { Authorization: `Bearer ${panelToken}`, 'X-Forwarded-For': newIp() }, body: ppFd });
+    const ppRaffleId = (await ppRaffleRes.json()).data.id;
+    await call('PATCH', `/api/raffles/${ppRaffleId}/toggle`, { token: panelToken });
+    const ppA = await ppCustomer(1, 'Paula Pagadora');
+    const ppB = await ppCustomer(2, 'Bruno AlphaHub');
+    const ppC = await ppCustomer(3, 'Caio Suspenso');
+    let ppOrder;
+    let alphaOrder;
+
+    await test('PushinPay: aviso SEM o segredo → 401 e alarme CRÍTICO (ninguém "confirma" PIX que não pagou)', async () => {
+        const ip = newIp();
+        const r = await ppPost({ id: 'qualquer', status: 'paid', value: 999999 }, { ip });
+        ok(r.status === 401, `status ${r.status}`);
+        const a = await alertOf('webhook_forjado', { ip });
+        ok(a.severity === 'critico' && /PushinPay/.test(a.detail), JSON.stringify(a));
+    });
+    await test('PushinPay: segredo ERRADO no cabeçalho ou na URL → 401', async () => {
+        ok((await ppPost({ id: 'x', status: 'paid', value: 1 }, { headers: { Authorization: 'Bearer chute-errado' } })).status === 401, 'cabeçalho');
+        ok((await ppPost({ id: 'x', status: 'paid', value: 1 }, { query: '?token=chute-errado' })).status === 401, 'URL');
+    });
+    await test('PushinPay: teste do painel deles (com o segredo, sem transação) → 200, para conseguir salvar o webhook', async () => {
+        const empty = await ppPost({}, { headers: { Authorization: ppToken } });
+        ok(empty.status === 200, `vazio: ${empty.status} ${JSON.stringify(empty.data)}`);
+        const other = await ppPost({ id: 'de-outro-sistema', status: 'paid', value: '100' }, { headers: { Authorization: `Bearer ${ppToken}` }, form: true });
+        ok(other.status === 200 && /não encontrada/.test(other.data.message), `outra transação: ${other.status} ${JSON.stringify(other.data)}`);
+    });
+    await test('Sem PAYMENT_GATEWAY o pedido continua na AlphaHub (produção não muda sozinha)', async () => {
+        const o = await call('POST', '/api/payment/create-order', { token: ppB, body: { raffleId: ppRaffleId, quantity: 10 } });
+        ok(o.status === 200 && !o.data.processorNotice, `${o.status} ${JSON.stringify(o.data)}`);
+        alphaOrder = o.data;
+        const doc = await Order.findById(o.data.orderId);
+        ok(doc.gateway === 'alphahub' && /^tx_test_/.test(doc.transactionId), `gateway ${doc.gateway} tx ${doc.transactionId}`);
+    });
+    await test('PAYMENT_GATEWAY=pushinpay: PIX na PushinPay, valor em CENTAVOS, webhook com o segredo e aviso obrigatório', async () => {
+        process.env.PAYMENT_GATEWAY = 'pushinpay';
+        const oldPublic = process.env.PUBLIC_URL;
+        process.env.PUBLIC_URL = 'https://cotaaki.exemplo.com';
+        try {
+            const o = await call('POST', '/api/payment/create-order', { token: ppA, body: { raffleId: ppRaffleId, quantity: 10 } });
+            ok(o.status === 200, `${o.status} ${JSON.stringify(o.data)}`);
+            ppOrder = o.data;
+            const sent = pp.cashIns[pp.cashIns.length - 1];
+            ok(sent.value === 1000, `valor enviado: ${sent.value}`);
+            ok(sent.webhook_url === `https://cotaaki.exemplo.com${PP_HOOK}?token=${encodeURIComponent(ppToken)}`, `webhook_url: ${sent.webhook_url}`);
+            ok(pp.lastAuth === 'Bearer 75717|token-de-teste', `auth: ${pp.lastAuth}`);
+            ok(/PUSHIN PAY atua exclusivamente como processadora/.test(o.data.processorNotice || ''), 'sem o aviso obrigatório');
+            ok(o.data.pixCopyPaste.startsWith('EMV-PP-') && o.data.pixQRCode.startsWith('data:image/png;base64,'), JSON.stringify(o.data));
+            const doc = await Order.findById(o.data.orderId);
+            ok(doc.gateway === 'pushinpay', `gateway ${doc.gateway}`);
+            const pend = await call('GET', `/api/payment/orders?raffleId=${ppRaffleId}`, { token: ppA });
+            ok(/PUSHIN PAY/.test(pend.data.data[0].processorNotice || ''), '"Meus números" sem o aviso');
+        } finally {
+            if (oldPublic === undefined) delete process.env.PUBLIC_URL; else process.env.PUBLIC_URL = oldPublic;
+        }
+    });
+    await test('PushinPay: consulta ao banco SÓ no "Já paguei" e no máximo 1 por minuto (regra deles: senão bloqueia a conta)', async () => {
+        const before = pp.getHits;
+        for (let i = 0; i < 3; i += 1) await call('GET', `/api/payment/orders/${ppOrder.orderId}`, { token: ppA });
+        ok(pp.getHits === before, `consultou sozinho ${pp.getHits - before}x`);
+        const first = await call('GET', `/api/payment/orders/${ppOrder.orderId}?check=1`, { token: ppA });
+        ok(first.data.data.gatewayCheck === 'done' && pp.getHits === before + 1, `1ª: ${JSON.stringify(first.data.data)} hits ${pp.getHits - before}`);
+        const second = await call('GET', `/api/payment/orders/${ppOrder.orderId}?check=1`, { token: ppA });
+        ok(second.data.data.gatewayCheck === 'wait' && second.data.data.retryInSec > 0 && pp.getHits === before + 1, `2ª: ${JSON.stringify(second.data.data)}`);
+    });
+    await test('PushinPay: valor pago MENOR (em centavos) → 409, alarme e nada entregue', async () => {
+        const r = await ppPost({ id: ppOrder.transactionId, status: 'paid', value: 500 }, { query: `?token=${encodeURIComponent(ppToken)}` });
+        ok(r.status === 409, `status ${r.status}`);
+        await alertOf('pagamento_valor_menor');
+        ok((await Order.findById(ppOrder.orderId)).status === 'pending', 'pedido mudou');
+    });
+    await test('PushinPay: PIX pago (aviso em formulário, segredo na URL) → 10 números confirmados; repetido não entrega 2x', async () => {
+        const body = { id: ppOrder.transactionId, status: 'paid', value: '1000', end_to_end_id: 'E000' };
+        const r = await ppPost(body, { query: `?token=${encodeURIComponent(ppToken)}`, form: true });
+        ok(r.status === 200 && /10 cota/.test(r.data.message), `${r.status} ${JSON.stringify(r.data)}`);
+        const again = await ppPost(body, { headers: { Authorization: ppToken } });
+        ok(again.status === 200 && /anteriormente/.test(again.data.message), JSON.stringify(again.data));
+        const sold = await Quota.countDocuments({ raffleId: ppRaffleId, status: 'sold', orderId: ppOrder.orderId });
+        ok(sold === 10, `vendidas ${sold}`);
+        const st = await call('GET', `/api/payment/orders/${ppOrder.orderId}`, { token: ppA });
+        ok(st.data.data.status === 'paid' && !st.data.data.processorNotice, JSON.stringify(st.data.data));
+    });
+    await test('Pedido ANTIGO da AlphaHub continua sendo confirmado pela AlphaHub depois da troca', async () => {
+        const viaPp = await ppPost({ id: alphaOrder.transactionId, status: 'paid', value: 1000 }, { headers: { Authorization: ppToken } });
+        ok(viaPp.status === 200 && /outro gateway/.test(viaPp.data.message), `PushinPay mexeu no pedido da AlphaHub: ${JSON.stringify(viaPp.data)}`);
+        ok((await Order.findById(alphaOrder.orderId)).status === 'pending', 'pedido AlphaHub mudou pelo aviso da PushinPay');
+        const raw = JSON.stringify({ event: 'order.approved', order: { transaction_code: alphaOrder.transactionId, status: 'approved', amount: '10.00' } });
+        const sig = crypto.createHmac('sha256', process.env.ALPHAHUB_WEBHOOK_SECRET).update(raw).digest('hex');
+        const w = await call('POST', '/api/payment/webhook', { raw, headers: { 'X-Webhook-Signature': sig } });
+        ok(w.status === 200 && (await Order.findById(alphaOrder.orderId)).status === 'paid', `AlphaHub: ${w.status} ${JSON.stringify(w.data)}`);
+    });
+    await test('PushinPay: estorno avisado → cotas do pedido voltam ao estoque', async () => {
+        const r = await ppPost({ id: ppOrder.transactionId, status: 'refunded', value: 1000 }, { headers: { Authorization: ppToken } });
+        ok(r.status === 200 && /Estorno/.test(r.data.message), `${r.status} ${JSON.stringify(r.data)}`);
+        const doc = await Order.findById(ppOrder.orderId);
+        const sold = await Quota.countDocuments({ raffleId: ppRaffleId, status: 'sold', orderId: ppOrder.orderId });
+        ok(doc.status === 'refunded' && sold === 0, `status ${doc.status} vendidas ${sold}`);
+    });
+    await test('PushinPay recusando cobranças ("Vendas suspensas") → cliente vê "indisponível", cotas liberadas e alarme ao admin', async () => {
+        pp.suspended = true;
+        try {
+            const o = await call('POST', '/api/payment/create-order', { token: ppC, body: { raffleId: ppRaffleId, quantity: 10 } });
+            ok(o.status === 503 && /indispon/i.test(o.data.message) && !/suspensas/i.test(o.data.message), `${o.status} ${JSON.stringify(o.data)}`);
+            const a = await alertOf('gateway_recusou_pix');
+            ok(a.severity === 'alto' && /Vendas suspensas/.test(a.detail), JSON.stringify(a));
+            const me = await User.findOne({ email: 'pp3@exemplo.com' });
+            ok((await Quota.countDocuments({ raffleId: ppRaffleId, status: 'reserved', ownerId: me._id })) === 0, 'cotas ficaram presas');
+        } finally {
+            pp.suspended = false;
+        }
+    });
+    await test('PushinPay: aviso desconhecido (ex.: MED em outro formato) → nada muda e alarme para o admin conferir', async () => {
+        const o = await call('POST', '/api/payment/create-order', { token: ppC, body: { raffleId: ppRaffleId, quantity: 10 } });
+        ok(o.status === 200, `${o.status} ${JSON.stringify(o.data)}`);
+        const r = await ppPost({ id: o.data.transactionId, status: 'infracao_aberta_xyz' }, { headers: { Authorization: ppToken } });
+        ok(r.status === 200, `status ${r.status}`);
+        const a = await alertOf('pagamento_evento_desconhecido');
+        ok(/infracao_aberta_xyz/.test(a.detail), JSON.stringify(a));
+        ok((await Order.findById(o.data.orderId)).status === 'pending', 'pedido mudou');
+        const exp = await ppPost({ id: o.data.transactionId, status: 'expired' }, { headers: { Authorization: ppToken } });
+        ok(exp.status === 200 && (await Order.findById(o.data.orderId)).status === 'cancelled', `expirado: ${JSON.stringify(exp.data)}`);
+    });
+    // Volta ao gateway padrão para as próximas seções
+    process.env.PAYMENT_GATEWAY = '';
+    await Quota.deleteMany({ raffleId: ppRaffleId });
+    await Raffle.deleteOne({ _id: ppRaffleId });
 
     console.log('\n== 9. Sorteio (horário só informativo; "pagar só se ganhar" bloqueado) ==');
     await clearLimits();

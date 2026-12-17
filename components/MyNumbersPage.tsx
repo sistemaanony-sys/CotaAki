@@ -13,6 +13,7 @@ interface PendingOrder {
   expiresAt: string;
   pixCopyPaste: string | null;
   pixQRCode: string | null;
+  processorNotice?: string | null;
 }
 
 // Recupera o PIX de um pedido ainda não pago (o cliente saiu da tela de pagamento)
@@ -53,7 +54,7 @@ const PendingPix: React.FC<{ raffleId: string; authToken: string }> = ({ raffleI
       {orders.map((o) => (
         <div key={o.orderId}>
           <p className="text-center text-gray-700 mb-1">{o.quantity} cota(s) · <strong className="text-emerald-700">{RaffleService.formatPrice(o.totalAmount)}</strong></p>
-          <PixBox pixCopyPaste={o.pixCopyPaste as string} pixQRCode={o.pixQRCode} expiresAt={o.expiresAt} />
+          <PixBox pixCopyPaste={o.pixCopyPaste as string} pixQRCode={o.pixQRCode} expiresAt={o.expiresAt} processorNotice={o.processorNotice} />
         </div>
       ))}
       <button type="button" onClick={() => setOpen(false)} className="w-full text-sm text-gray-500 hover:text-gray-800">Fechar</button>

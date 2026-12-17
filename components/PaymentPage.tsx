@@ -15,6 +15,7 @@ interface OrderResponse {
   totalAmount: number;
   expiresAt?: string;
   reservationMinutes?: number;
+  processorNotice?: string | null;
 }
 
 // GET /api/payment/orders/:id
@@ -113,6 +114,39 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
     const timer = setInterval(check, POLL_MS);
     return () => { cancelled = true; clearInterval(timer); };
   }, [status, order, authToken]);
+
+  // "Já paguei": o servidor consulta o banco na hora (no máximo 1 vez por minuto)
+  const [checking, setChecking] = useState(false);
+  const [checkWait, setCheckWait] = useState(0);
+  const [checkMsg, setCheckMsg] = useState('');
+  useEffect(() => {
+    if (checkWait <= 0) return undefined;
+    const t = setTimeout(() => setCheckWait((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [checkWait]);
+  const checkNow = async () => {
+    if (!order) return;
+    setChecking(true);
+    setCheckMsg('');
+    try {
+      const { data } = await apiRequest<{ success: boolean; data: MyOrder & { gatewayCheck?: string; retryInSec?: number } }>(
+        `/payment/orders/${order.orderId}?check=1`, { token: authToken },
+      );
+      if (data.status !== 'pending') {
+        setResult(data);
+        setStatus(data.status === 'paid' ? 'PAID' : 'CLOSED');
+        return;
+      }
+      setCheckWait(data.retryInSec || 65);
+      setCheckMsg(data.gatewayCheck === 'wait'
+        ? 'Já conferimos há pouco. Assim que o banco confirmar, esta tela muda sozinha.'
+        : 'O banco ainda não confirmou. Se você já pagou, aguarde: costuma levar poucos segundos.');
+    } catch {
+      setCheckMsg('Não foi possível conferir agora. Tente de novo em instantes.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const amount = order ? order.totalAmount : totalPrice;
 
@@ -216,7 +250,7 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
         <p className="text-gray-500 mb-2">{raffleTitle} — {quantity} cota{quantity > 1 ? 's' : ''}</p>
         <p className="text-4xl font-extrabold text-emerald-600 mb-4">{RaffleService.formatPrice(amount)}</p>
 
-        <PixBox pixCopyPaste={order.pixCopyPaste} pixQRCode={order.pixQRCode} expiresAt={order.expiresAt} />
+        <PixBox pixCopyPaste={order.pixCopyPaste} pixQRCode={order.pixQRCode} expiresAt={order.expiresAt} processorNotice={order.processorNotice} />
 
         <div className="bg-gray-50 border border-gray-100 rounded-xl p-4 text-left text-sm text-gray-600 my-6">
           <p className="mb-2">
@@ -230,10 +264,21 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
           </div>
         </div>
 
-        <p className="text-sm text-gray-500 mb-4 flex items-center justify-center gap-2">
+        <p className="text-sm text-gray-500 mb-3 flex items-center justify-center gap-2">
           <SpinnerIcon className="animate-spin h-4 w-4 text-emerald-600" />
           Aguardando a confirmação do banco — esta tela atualiza sozinha.
         </p>
+
+        {/* Pagou e a tela ainda não mudou: pede ao servidor que confira no banco agora */}
+        <button
+          type="button"
+          onClick={checkNow}
+          disabled={checking || checkWait > 0}
+          className="w-full mb-3 border border-emerald-600 text-emerald-700 hover:bg-emerald-50 py-2.5 px-4 rounded-xl font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          {checking ? 'Conferindo com o banco...' : checkWait > 0 ? `Já paguei — conferir de novo em ${checkWait}s` : 'Já paguei'}
+        </button>
+        {checkMsg && <p className="text-xs text-gray-500 -mt-1 mb-3" role="status">{checkMsg}</p>}
 
         <button type="button" onClick={onGoToMyNumbers} className="w-full btn-primary text-white py-3 px-4 rounded-xl text-lg font-semibold">
           Ver meus números

@@ -33,6 +33,7 @@ for (const name of ['MONGO_URI', 'JWT_SECRET']) {
 const weakSecrets = [
     ['JWT_SECRET', 32],
     ['ALPHAHUB_WEBHOOK_SECRET', 16],
+    ['PUSHINPAY_WEBHOOK_TOKEN', 24],
     ['TOTP_ENCRYPTION_KEY', 32],
 ].filter(([name, min]) => process.env[name] && process.env[name].length < min);
 for (const [name, min] of weakSecrets) {
@@ -74,6 +75,33 @@ if (process.env.ALPHAHUB_SECRET_KEY && /^pk_/i.test(process.env.ALPHAHUB_SECRET_
         process.exit(1);
     }
     console.warn(`⚠️  ${msg}`);
+}
+// PushinPay: mesmas proteções. O webhook dela não tem assinatura: sem o segredo
+// PUSHINPAY_WEBHOOK_TOKEN os pagamentos seriam cobrados e nunca confirmados.
+if (isProduction && process.env.PUSHINPAY_API_URL && !/^https:\/\//i.test(process.env.PUSHINPAY_API_URL)) {
+    console.error('❌ FATAL: PUSHINPAY_API_URL precisa começar com https:// (o token do gateway iria sem criptografia)');
+    process.exit(1);
+}
+{
+    const { activeGateway } = require('./services/paymentGateway');
+    const chosen = String(process.env.PAYMENT_GATEWAY || '').trim().toLowerCase();
+    if (chosen && !['alphahub', 'pushinpay'].includes(chosen)) {
+        const msg = `PAYMENT_GATEWAY="${process.env.PAYMENT_GATEWAY}" não existe (use pushinpay ou alphahub)`;
+        if (isProduction) {
+            console.error(`❌ FATAL: ${msg}`);
+            process.exit(1);
+        }
+        console.warn(`⚠️  ${msg}`);
+    }
+    if (activeGateway() === 'pushinpay') {
+        const missing = ['PUSHINPAY_TOKEN', 'PUSHINPAY_WEBHOOK_TOKEN'].filter((name) => !process.env[name]);
+        if (missing.length && isProduction) {
+            console.error(`❌ FATAL: PAYMENT_GATEWAY=pushinpay sem ${missing.join(' e ')}: os PIX não seriam gerados ou nunca seriam confirmados`);
+            process.exit(1);
+        }
+        if (missing.length) console.warn(`⚠️  Gateway PushinPay sem ${missing.join(' e ')}`);
+    }
+    console.log(`💳 Gateway PIX dos pedidos novos: ${activeGateway()}`);
 }
 const app = express();
 

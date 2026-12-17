@@ -54,6 +54,13 @@ services:
         sync: false          # chave secreta sk_live_... (AlphaHub → Integrações → API Keys)
       - key: ALPHAHUB_WEBHOOK_SECRET
         sync: false          # whsec_... do webhook cadastrado na AlphaHub
+      # Gateway PushinPay (DEPLOY.md, passo 4.1). Os pedidos NOVOS só vão para ela com PAYMENT_GATEWAY=pushinpay
+      - key: PAYMENT_GATEWAY
+        sync: false          # pushinpay ou alphahub (vazio = alphahub)
+      - key: PUSHINPAY_TOKEN
+        sync: false          # token da API (PushinPay → Integrações → Token)
+      - key: PUSHINPAY_WEBHOOK_TOKEN
+        sync: false          # segredo do webhook (o mesmo vai no "Authorization" do webhook no painel da PushinPay)
       # Recuperação de conta: código por e-mail (SMTP) e/ou WhatsApp (DEPLOY.md, passo 4.2)
       - key: SITE_NAME
         sync: false
