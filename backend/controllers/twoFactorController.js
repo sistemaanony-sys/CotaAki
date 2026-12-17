@@ -24,7 +24,8 @@ const requirePassword = async (req, res, user) => {
         const failures = await accountLock.fail(user.email);
         audit('2fa_senha_errada', { user, req, status: 401 });
         raiseAlert('senha_errada_admin', { req, user, detail: `Senha errada na configuração do 2FA (${failures}ª falha em 30 min).` });
-        res.status(401);
+        // 400, não 401: 401 faz o painel achar que a sessão caiu e desconectar o admin
+        res.status(400);
         throw new Error('Senha incorreta');
     }
 };

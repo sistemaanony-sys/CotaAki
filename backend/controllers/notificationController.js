@@ -47,6 +47,7 @@ const getNotifications = asyncHandler(async (req, res) => {
         ...paid.map((o) => ({
             id: `venda-${o._id}`,
             type: 'venda',
+            page: 'rifas',
             at: o.paidAt,
             title: `Venda: ${brl(o.amount)}`,
             text: `${firstName(o.userId && o.userId.name)} comprou ${o.quantity - (o.shortfall || 0)} cota(s) · ${raffleTitle(o)}`,
@@ -54,6 +55,7 @@ const getNotifications = asyncHandler(async (req, res) => {
         ...paid.filter((o) => o.shortfall > 0).map((o) => ({
             id: `reembolso-${o._id}`,
             type: 'reembolso',
+            page: 'reembolsos',
             at: o.paidAt,
             title: `Reembolso pendente: ${brl(refundAmount(o))}`,
             text: `${firstName(o.userId && o.userId.name)} pagou, mas faltaram ${o.shortfall} cota(s) · ${raffleTitle(o)}`,
@@ -61,6 +63,7 @@ const getNotifications = asyncHandler(async (req, res) => {
         ...refunded.map((o) => ({
             id: `estorno-${o._id}`,
             type: 'estorno',
+            page: 'rifas',
             at: o.refundedAt,
             title: `Estorno: ${brl(o.amount)}`,
             text: `PIX de ${firstName(o.userId && o.userId.name)} devolvido · ${raffleTitle(o)} (cotas liberadas)`,
@@ -68,6 +71,7 @@ const getNotifications = asyncHandler(async (req, res) => {
         ...tickets.map((t) => ({
             id: `atendimento-${t._id}-${new Date(t.lastMessageAt).getTime()}`,
             type: 'atendimento',
+            page: 'atendimento',
             at: t.lastMessageAt,
             title: t.count === 1 ? `Nova dúvida · ${t.protocol}` : `Cliente respondeu · ${t.protocol}`,
             text: `${firstName(t.socialName || t.name)}: ${t.last ? String(t.last.text).slice(0, 90) : ''}`,

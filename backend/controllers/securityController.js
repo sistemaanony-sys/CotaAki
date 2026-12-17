@@ -54,6 +54,8 @@ const listAlerts = asyncHandler(async (req, res) => {
         // (10.x, 172.16–31.x, 192.168.x, 100.64.x), o TRUST_PROXY está errado e os
         // alarmes e limites por IP não estão vendo o IP real dos visitantes.
         viewerIp: req.ip,
+        // Cadeia completa (do visitante ao servidor), para conferir quando algo parecer errado
+        viewerChain: String(req.headers['x-forwarded-for'] || '').slice(0, 300),
         data: items.map(format),
     });
 });

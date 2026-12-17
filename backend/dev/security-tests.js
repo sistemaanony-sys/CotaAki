@@ -607,6 +607,12 @@ function makeCpf(seed) {
         ok(total > 0, 'contagem zerada');
         ok((await call('GET', '/api/admin/security/alerts', { token: customerToken })).status === 403, 'cliente viu os alarmes');
     });
+    await test('IP real atrás das máquinas internas do Render (e sem dar para falsificar)', async () => {
+        const real = await call('GET', '/api/admin/security/alerts', { token: panelToken, ip: '203.0.113.9, 10.28.153.94, 10.24.43.27' });
+        ok(real.data.viewerIp === '203.0.113.9', `viu ${real.data.viewerIp}`);
+        const spoof = await call('GET', '/api/admin/security/alerts', { token: panelToken, ip: '6.6.6.6, 10.0.0.1, 203.0.113.9, 10.24.43.27' });
+        ok(spoof.data.viewerIp === '203.0.113.9', `falsificação passou: ${spoof.data.viewerIp}`);
+    });
     await sleep(600);
     await test('"Marcar todos como vistos" zera os não vistos (histórico continua)', async () => {
         const ack = await call('POST', '/api/admin/security/alerts/ack', { token: panelToken, body: { all: true } });
@@ -666,6 +672,83 @@ function makeCpf(seed) {
         const r = await call('POST', '/api/auth/login', { body: { email: admin.email, password: newPw, panel: 'admin', code: await code() } });
         ok(r.status === 200 && r.data.data && r.data.data.token, `login depois de destravar: ${r.status} ${JSON.stringify(r.data)}`);
         await alertOf('senha_admin_alterada', { ip: 'terminal' });
+    });
+
+    console.log('\n== 12. Fluxo completo do negócio (do cadastro ao ganhador) ==');
+    await clearLimits();
+    panelToken = await panelLogin('SenhaDoTerminal2026Z');
+    let flow = {};
+    await test('Admin cria e ativa a rifa; ela aparece no site', async () => {
+        const r = await createRaffleApi(3 * 86400000, 100);
+        ok(r.status === 201, `${r.status} ${JSON.stringify(r.data)}`);
+        flow.raffleId = r.data.data.id;
+        ok((await call('PATCH', `/api/raffles/${flow.raffleId}/toggle`, { token: panelToken })).status === 200, 'ativar');
+        const list = await call('GET', '/api/raffles');
+        ok(list.data.data.some((x) => x.id === flow.raffleId), 'rifa não aparece no site');
+    });
+    await test('Admin edita o nome da rifa (com a rifa no ar)', async () => {
+        const fd = new FormData();
+        fd.append('title', 'Rifa Oficial de Teste');
+        const res = await fetch(`${BASE}/api/admin/raffle/${flow.raffleId}`, { method: 'PATCH', headers: { Authorization: `Bearer ${panelToken}`, 'X-Forwarded-For': newIp() }, body: fd });
+        const data = await res.json();
+        ok(res.status === 200 && data.data.title === 'Rifa Oficial de Teste', `${res.status} ${JSON.stringify(data)}`);
+    });
+    await test('Cliente novo se cadastra, compra um pacote e recebe o PIX', async () => {
+        const reg = await call('POST', '/api/auth/register', { body: { name: 'Carla Mendes', email: 'carla.mendes@exemplo.com', phone: '21988776655', cpf: makeCpf(918273645), password: 'CarlaSenha2026!' } });
+        ok(reg.status === 201, `cadastro ${reg.status} ${JSON.stringify(reg.data)}`);
+        flow.token = reg.data.data.token;
+        const o = await call('POST', '/api/payment/create-order', { token: flow.token, body: { raffleId: flow.raffleId, quantity: 10 } });
+        ok(o.status === 200 && o.data.pixCopyPaste && o.data.reservedQuotaNumbers.length === 10, `pedido ${o.status} ${JSON.stringify(o.data)}`);
+        flow.order = o.data;
+    });
+    await test('PIX pago (webhook) → 10 números confirmados em "Meus números" e no site', async () => {
+        const { raw, sig } = signWebhook({ event: 'order.approved', order: { transaction_code: flow.order.transactionId, status: 'approved', amount: '10.00' } });
+        const w = await call('POST', '/api/payment/webhook', { raw, headers: { 'X-Webhook-Signature': sig } });
+        ok(w.status === 200, `webhook ${w.status} ${JSON.stringify(w.data)}`);
+        const again = await call('POST', '/api/payment/webhook', { raw, headers: { 'X-Webhook-Signature': sig } });
+        ok(again.status === 200 && /anteriormente/.test(again.data.message), 'webhook repetido entregou de novo');
+        const mine = await call('GET', '/api/auth/my-numbers', { token: flow.token });
+        const group = mine.data.find((g) => g.id === flow.raffleId);
+        ok(group && group.numbers.length === 10 && group.pendingNumbers.length === 0, JSON.stringify(mine.data));
+        flow.numbers = group.numbers;
+        const st = await call('GET', `/api/payment/orders/${flow.order.orderId}`, { token: flow.token });
+        ok(st.data.data.status === 'paid', `pedido ${st.data.data.status}`);
+        const pub = await call('GET', `/api/raffles/${flow.raffleId}`);
+        ok(pub.data.data.soldQuotas === 10, `vendidas no site: ${pub.data.data.soldQuotas}`);
+    });
+    await test('Sino do painel mostra a venda e leva para a página certa', async () => {
+        const n = await call('GET', '/api/admin/notifications', { token: panelToken });
+        const sale = n.data.data.find((x) => x.type === 'venda');
+        ok(sale && sale.page === 'rifas', JSON.stringify(n.data.data.slice(0, 3)));
+    });
+    await test('Atendimento: cliente pergunta, equipe responde, cliente vê a resposta', async () => {
+        const t = await call('POST', '/api/support', { token: flow.token, body: { name: 'Carla Mendes', email: 'carla.mendes@exemplo.com', subject: 'numeros', message: 'Quero conferir se os meus números foram confirmados, obrigada.' } });
+        ok(t.status === 201, `${t.status} ${JSON.stringify(t.data)}`);
+        const list = await call('GET', '/api/admin/support?status=aberto', { token: panelToken });
+        const ticket = list.data.data.find((x) => x.protocol === t.data.data.protocol);
+        ok(ticket, 'atendimento não apareceu no painel');
+        const rep = await call('POST', `/api/admin/support/${ticket.id}/reply`, { token: panelToken, body: { text: 'Confirmados! Boa sorte.', close: true } });
+        ok(rep.status === 200, `resposta ${rep.status}`);
+        const mine = await call('GET', '/api/support/mine', { token: flow.token });
+        ok(mine.data.data[0].messages.some((m) => m.from === 'equipe'), 'cliente não vê a resposta');
+    });
+    await test('Admin encerra as vendas, confere o número e lança o ganhador; resultado público', async () => {
+        ok((await call('PATCH', `/api/raffles/${flow.raffleId}/toggle`, { token: panelToken })).status === 200, 'desativar');
+        const n = flow.numbers[3];
+        const pv = await call('GET', `/api/admin/raffle/${flow.raffleId}/draw?number=${n}`, { token: panelToken });
+        ok(pv.data.data.canConfirm === true, JSON.stringify(pv.data));
+        const cf = await call('POST', `/api/admin/raffle/${flow.raffleId}/draw`, { token: panelToken, body: { winningNumber: n, drawReference: 'Loteria Federal, concurso 6123, 1º prêmio' } });
+        ok(cf.status === 200 && /Carla/.test(cf.data.message), `${cf.status} ${JSON.stringify(cf.data)}`);
+        const res = await call('GET', '/api/raffles/results');
+        const win = res.data.data.find((x) => x.id === flow.raffleId);
+        ok(win && win.winnerName === 'Carla M.' && win.winningNumber === n, JSON.stringify(win));
+        const mine = await call('GET', '/api/auth/my-numbers', { token: flow.token });
+        ok(mine.data.find((g) => g.id === flow.raffleId).winningNumber === n, 'cliente não vê que ganhou');
+    });
+    await test('Senha errada ao desativar o 2FA: 400 (antes era 401 e desconectava o admin)', async () => {
+        const r = await call('POST', '/api/admin/2fa/disable', { token: panelToken, body: { password: 'senha-errada', code: '000000' } });
+        ok(r.status === 400, `status ${r.status}`);
+        ok((await call('GET', '/api/admin/stats', { token: panelToken })).status === 200, 'sessão caiu');
     });
 
     console.log('\n== 11. Simulador de PIX ==');

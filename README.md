@@ -155,7 +155,9 @@ pagamento, sorteio ou segurança.
   pedidos 15/10 min, API 300/min. Além disso, **15 senhas erradas numa conta (de qualquer IP)
   bloqueiam a conta por 30 min** — contra ataques distribuídos (botnet). Os contadores ficam no
   MongoDB (coleção `ratelimits`, com e-mail/IP em hash): não zeram quando o servidor reinicia.
-  `TRUST_PROXY` (padrão 1 = Render) define quantos proxies são confiáveis.
+  IP do visitante: as máquinas internas do Render (10.x, 192.168.x...) são sempre tratadas como proxy
+  e vale o primeiro IP público da cadeia (não dá para falsificar). O painel → Segurança mostra o IP
+  que o servidor enxerga, para conferir.
 - **Um pedido pendente por cliente em cada rifa**, garantido por índice único no banco.
 - **Contra robôs que reservam e não pagam**: no máximo `MAX_ORDER_PERCENT`% da rifa por pedido
   (padrão 20%, mínimo 10 cotas, teto `MAX_QUOTAS_PER_ORDER` = 5.000); por conta, na última hora,

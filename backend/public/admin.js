@@ -588,7 +588,8 @@ async function loadSecurityList() {
         // Conferência do TRUST_PROXY: o IP precisa ser o seu IP de verdade (não um IP interno)
         const internal = /^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|::ffff:(?:10|127)\.|fc|fd)/i.test(String(res.viewerIp || ''));
         $('secViewerIp').textContent = `Seu IP, como o servidor enxerga: ${res.viewerIp || '—'}.`
-            + (internal ? ' Atenção: é um IP interno. Se estiver no Render, ajuste TRUST_PROXY (os alarmes podem estar vendo o IP do servidor, não o do visitante).' : ' Os alarmes mostram o IP de quem fez a tentativa.');
+            + (internal ? ' Atenção: é um IP interno (os alarmes e limites não estão vendo o IP real do visitante).' : ' Os alarmes mostram o IP de quem fez a tentativa.')
+            + (res.viewerChain ? ` Cadeia recebida: ${res.viewerChain}` : '');
     } catch (error) {
         list.innerHTML = `<p class="text-red-600 text-sm">Erro ao carregar alarmes: ${escapeHtml(error.message)}</p>`;
     }
@@ -1207,7 +1208,8 @@ function renderRaffles(raffles) {
                         <button type="button" data-action="copy" data-value="${id}" class="text-xs text-gray-500 hover:text-gray-900 font-mono" title="Copiar ID">
                             ${id} <i class="fas fa-copy ml-1"></i>
                         </button>
-                        ${r.federalContest ? `<p class="text-xs text-gray-700 mt-1"><i class="fas fa-landmark mr-1 text-emerald-700"></i>Loteria Federal · concurso <strong>${escapeHtml(r.federalContest)}</strong>${r.drawDate ? ` · ${escapeHtml(new Date(r.drawDate).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}` : ''}</p>` : ''}                    </div>
+                        ${r.federalContest ? `<p class="text-xs text-gray-700 mt-1"><i class="fas fa-landmark mr-1 text-emerald-700"></i>Loteria Federal · concurso <strong>${escapeHtml(r.federalContest)}</strong>${r.drawDate ? ` · ${escapeHtml(new Date(r.drawDate).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}` : ''}</p>` : ''}
+                    </div>
                     <span class="${r.status === 'completed' ? 'bg-gray-700' : r.isActive ? 'bg-green-500' : r.salesClosedAt ? 'bg-amber-500' : 'bg-gray-400'} text-white text-xs px-3 py-1 rounded-full whitespace-nowrap">
                         ${r.status === 'completed' ? '<i class="fas fa-flag-checkered mr-1"></i>FINALIZADA' : r.isActive ? 'ATIVA' : r.salesClosedAt ? 'VENDAS ENCERRADAS' : 'INATIVA'}
                     </span>
@@ -1323,6 +1325,11 @@ function fillLookupRaffles(raffles) {
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleString('pt-BR') : '—');
 
+// Uma troca do histórico em uma linha (busca de número)
+const swapText = (s) => (s.kind === 'reserved'
+    ? `${s.userA ? s.userA.name : 'Cliente'} trocou o número reservado ${s.numberA} → ${s.numberB}`
+    : `${s.userA ? s.userA.name : 'Cliente'} entregou ${s.numberA} ↔ ${s.userB ? s.userB.name : 'Cliente'} entregou ${s.numberB}`);
+
 function lookupCard(item) {
     const styles = {
         sold: ['PAGO', 'bg-emerald-600 text-white'],
@@ -1372,7 +1379,7 @@ function lookupCard(item) {
             ${item.swaps.length ? `
             <div class="mt-3 border-t border-gray-100 pt-3">
                 <p class="text-xs font-semibold text-gray-500 mb-1"><i class="fas fa-history mr-1"></i>Trocas envolvendo este número</p>
-                ${item.swaps.map((s) => `<p class="text-xs text-gray-600">${escapeHtml(fmtDate(s.createdAt))} · ${escapeHtml(s.text)}${s.reason ? ` · motivo: ${escapeHtml(s.reason)}` : ''}</p>`).join('')}
+                ${item.swaps.map((s) => `<p class="text-xs text-gray-600">${escapeHtml(fmtDate(s.createdAt))} · ${escapeHtml(swapText(s))}${s.reason ? ` · motivo: ${escapeHtml(s.reason)}` : ''}</p>`).join('')}
             </div>` : ''}
         </div>`;
 }

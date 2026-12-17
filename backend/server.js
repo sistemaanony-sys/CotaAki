@@ -77,11 +77,18 @@ if (process.env.ALPHAHUB_SECRET_KEY && /^pk_/i.test(process.env.ALPHAHUB_SECRET_
 }
 const app = express();
 
-// O Render (e a maioria dos hosts) fica atrás de um proxy: necessário para
-// req.protocol === 'https' e para montar URLs públicas corretas.
-// Quantos proxies confiáveis existem na frente do servidor (Render = 1).
-// Errar este valor deixa um atacante falsificar o IP e driblar os limites de tentativas.
-app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY || '') ? Number(process.env.TRUST_PROXY) : 1);
+// IP real do visitante atrás do proxy do Render (necessário também para
+// req.protocol === 'https' e para montar URLs públicas corretas).
+// O Render passa cada acesso por VÁRIAS máquinas internas (10.x...): confiar só
+// em 1 salto fazia todo visitante aparecer com o IP de uma delas — alarmes com
+// IP errado e limites por IP valendo para o site inteiro (ex.: 10 cadastros/hora
+// no total). Agora: endereços de rede interna são sempre "proxy" e o IP do
+// visitante é o primeiro endereço PÚBLICO da cadeia (de trás para frente).
+// Não dá para falsificar: o Render acrescenta o IP real depois do que o visitante mandar.
+// TRUST_PROXY (número) ainda soma saltos confiáveis extras, se um dia houver um proxy público na frente.
+const PRIVATE_IP = /^(?:::ffff:)?(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|^(?:::1|f[cd][0-9a-f]{2}:|fe80:)/i;
+const extraHops = /^\d+$/.test(process.env.TRUST_PROXY || '') ? Number(process.env.TRUST_PROXY) : 1;
+app.set('trust proxy', (addr, hop) => hop < extraHops || PRIVATE_IP.test(addr));
 // Query string "simples": ?a[b]=1 não vira objeto (bloqueia injeção de operadores via URL)
 app.set('query parser', 'simple');
 app.disable('x-powered-by');
