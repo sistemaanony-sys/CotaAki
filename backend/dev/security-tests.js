@@ -504,9 +504,20 @@ function makeCpf(seed) {
         const a = await alertOf('webhook_forjado', { ip });
         ok(a.severity === 'critico' && /PushinPay/.test(a.detail), JSON.stringify(a));
     });
-    await test('PushinPay: segredo ERRADO no cabeçalho ou na URL → 401', async () => {
-        ok((await ppPost({ id: 'x', status: 'paid', value: 1 }, { headers: { Authorization: 'Bearer chute-errado' } })).status === 401, 'cabeçalho');
+    await test('PushinPay: segredo ERRADO no cabeçalho ou na URL → 401; o alarme diz o formato recebido sem mostrar o valor', async () => {
+        const ip = newIp();
+        ok((await ppPost({ id: 'x', status: 'paid', value: 1 }, { ip, headers: { Authorization: 'Bearer chute-errado' } })).status === 401, 'cabeçalho');
+        const a = await alertOf('webhook_forjado', { ip });
+        ok(/Authorization com 19 caractere\(s\), começa com "Bearer", NÃO contém o segredo certo/.test(a.detail) && !/chute-errado/.test(a.detail), a.detail);
         ok((await ppPost({ id: 'x', status: 'paid', value: 1 }, { query: '?token=chute-errado' })).status === 401, 'URL');
+    });
+    await test('PushinPay: segredo certo em outros formatos ("Bearer Bearer", aspas, "Token") é aceito; segredo pela metade não', async () => {
+        for (const value of [`Bearer Bearer ${ppToken}`, `"Bearer ${ppToken}"`, `Token ${ppToken}`, `  ${ppToken}  `]) {
+            const r = await ppPost({}, { headers: { Authorization: value } });
+            ok(r.status === 200, `${JSON.stringify(value.slice(0, 20))}: ${r.status}`);
+        }
+        ok((await ppPost({}, { headers: { Authorization: `Bearer ${ppToken.slice(0, 20)}` } })).status === 401, 'aceitou segredo pela metade');
+        ok((await ppPost({}, { headers: { Authorization: `Bearer ${ppToken}x` } })).status === 401, 'aceitou segredo com sobra');
     });
     await test('PushinPay: teste do painel deles (com o segredo, sem transação) → 200, para conseguir salvar o webhook', async () => {
         const empty = await ppPost({}, { headers: { Authorization: ppToken } });

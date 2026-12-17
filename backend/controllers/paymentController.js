@@ -600,14 +600,33 @@ const sameSecret = (a, b) => {
     return crypto.timingSafeEqual(ha, hb);
 };
 
+// Valor do cabeçalho sem o "embrulho": aspas, espaços e "Bearer"/"Token" na
+// frente (às vezes repetido: o painel pode acrescentar o próprio "Bearer").
+// Continua exigindo o segredo EXATO.
+const unwrapSecret = (value) => {
+    let s = String(value || '').trim().replace(/^["']+|["']+$/g, '').trim();
+    for (let i = 0; i < 3; i += 1) s = s.replace(/^(Bearer|Token)\s*[:=]?\s+/i, '').trim();
+    return s.replace(/^["']+|["']+$/g, '').trim();
+};
+
 // O segredo pode vir no cabeçalho (opção "Usar Authorization" do painel da
 // PushinPay) ou na URL da cobrança (?token=..., montada pelo próprio sistema).
 const pushinpayTokenOk = (req, expected) => {
-    const auth = String(req.headers.authorization || '').trim();
-    const fromHeader = auth.replace(/^(Bearer|Token)\s+/i, '');
-    const fromQuery = typeof req.query.token === 'string' ? req.query.token : '';
-    const fromCustom = typeof req.headers['x-webhook-token'] === 'string' ? req.headers['x-webhook-token'] : '';
-    return sameSecret(fromHeader, expected) || sameSecret(auth, expected) || sameSecret(fromQuery, expected) || sameSecret(fromCustom, expected);
+    const fromHeader = unwrapSecret(req.headers.authorization);
+    const fromQuery = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const fromCustom = unwrapSecret(req.headers['x-webhook-token']);
+    return sameSecret(fromHeader, expected) || sameSecret(fromQuery, expected) || sameSecret(fromCustom, expected);
+};
+
+// Diagnóstico do cabeçalho recebido, SEM revelar o valor (para o alarme):
+// tamanho, se começa com "Bearer" e se contém o segredo certo em outro formato.
+const describeAuthHeader = (req, expected) => {
+    const auth = String(req.headers.authorization || '');
+    if (!auth) return 'sem cabeçalho Authorization';
+    const parts = [`Authorization com ${auth.length} caractere(s)`];
+    if (/^\s*bearer\b/i.test(auth)) parts.push(/^\s*bearer\s+bearer\b/i.test(auth) ? 'começa com "Bearer Bearer"' : 'começa com "Bearer"');
+    parts.push(auth.includes(expected) ? 'CONTÉM o segredo certo (formato diferente)' : `NÃO contém o segredo certo (o certo tem ${expected.length} caracteres, sem contar o "Bearer ")`);
+    return parts.join(', ');
 };
 
 // @desc    Webhook da PushinPay (mudança de status de uma cobrança)
@@ -625,7 +644,7 @@ const handlePushinpayWebhook = asyncHandler(async (req, res) => {
         console.warn(`[webhook pushinpay] segredo ${req.headers.authorization || req.query.token ? 'ERRADO' : 'AUSENTE'} vindo de ${req.ip}`);
         raiseAlert('webhook_forjado', {
             req,
-            detail: `Aviso de pagamento PushinPay com segredo ${req.headers.authorization || req.query.token ? 'ERRADO' : 'AUSENTE'}${id ? ` (transação ${String(id).slice(0, 80)})` : ''}. Nada foi entregue. Se for a PushinPay de verdade, confira o PUSHINPAY_WEBHOOK_TOKEN no Render e o "Authorization" do webhook no painel da PushinPay.`,
+            detail: `Aviso de pagamento PushinPay com segredo ${req.headers.authorization || req.query.token ? 'ERRADO' : 'AUSENTE'}${id ? ` (transação ${String(id).slice(0, 80)})` : ''} [${describeAuthHeader(req, expected)}]. Nada foi entregue. Se for a PushinPay de verdade, confira o PUSHINPAY_WEBHOOK_TOKEN no Render e o "Authorization" do webhook no painel da PushinPay.`,
         });
         res.status(401);
         throw new Error('Webhook não autorizado');
