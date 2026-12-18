@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import RaffleService, { Raffle } from '../services/raffleService';
 import { apiRequest, getErrorMessage } from '../services/api';
+import Photo, { PHOTO_BIG, PHOTO_SMALL } from './Photo';
 
 interface RaffleListProps {
   onRaffleSelect?: (raffle: Raffle, quantity?: number) => void;
@@ -28,13 +29,14 @@ const RaffleImage: React.FC<{ raffle: Raffle; compact?: boolean }> = ({ raffle, 
 
   return (
     <div className={`w-full h-full bg-gray-100 ${loaded ? '' : 'animate-pulse'}`}>
-      <img
-        src={raffle.imageUrl}
+      <Photo
+        url={raffle.imageUrl}
+        width={compact ? PHOTO_SMALL : PHOTO_BIG}
         alt={raffle.title}
         loading="lazy"
         className={`w-full h-full object-cover transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
         onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
+        onFail={() => setFailed(true)}
       />
     </div>
   );
@@ -176,7 +178,7 @@ const ConcludedCard: React.FC<{ result: DrawResult }> = ({ result }) => (
   <article className="flex gap-4 items-center bg-white border border-gray-200 rounded-2xl p-4 shadow-sm">
     <div className="w-20 h-20 shrink-0 rounded-xl overflow-hidden bg-gray-100 flex items-center justify-center">
       {result.imageUrl
-        ? <img src={result.imageUrl} alt={result.title} className="w-full h-full object-cover grayscale-[40%]" loading="lazy" />
+        ? <Photo url={result.imageUrl} width={PHOTO_SMALL} alt={result.title} className="w-full h-full object-cover grayscale-[40%]" loading="lazy" />
         : <i className="fa-solid fa-flag-checkered text-2xl text-gray-300"></i>}
     </div>
     <div className="min-w-0">

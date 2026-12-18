@@ -1,5 +1,5 @@
 // Libera o endereço do backend na CSP do site (img-src e connect-src):
-//   - vercel.json
+//   - vercel.json (e em "images": só as fotos desse backend são reduzidas pela Vercel)
 //   - netlify.toml
 // O site em si lê o endereço da variável VITE_API_URL (painel da Netlify/Vercel);
 // não existe endereço fixo no código. O build falha se os dois não baterem.
@@ -26,7 +26,8 @@ const origin = url.origin;
 
 const setCsp = (s) => s
   .replace(/(img-src 'self' data: blob: )https:\/\/[^\s;"]+/, `$1${origin}`)
-  .replace(/(connect-src 'self' )https:\/\/[^\s;"]+/, `$1${origin}`);
+  .replace(/(connect-src 'self' )https:\/\/[^\s;"]+/, `$1${origin}`)
+  .replace(/("hostname": ")[^"]+/, `$1${url.hostname}`);
 
 for (const file of ['vercel.json', 'netlify.toml']) {
   const before = readFileSync(file, 'utf8');

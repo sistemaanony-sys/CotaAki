@@ -182,8 +182,10 @@ pagamento, sorteio ou segurança.
   troca de e-mail) contam a tentativa ANTES de conferir: pedidos em paralelo não furam o limite de 5.
 - **Reembolsos**: pagamentos atrasados sem cotas livres aparecem em destaque no topo do painel.
 - **Sem scripts de terceiros**: o Tailwind é compilado no build (site e painel). O site em produção
-  tem CSP e headers de segurança no `vercel.json` — **se o endereço do backend mudar, atualize
-  `img-src` e `connect-src` lá**. O QR Code do PIX é gerado no navegador.
+  tem CSP e headers de segurança no `vercel.json` — **se o endereço do backend mudar, rode
+  `node scripts/set-backend-url.mjs https://<novo-backend>`**. O QR Code do PIX é gerado no navegador.
+- **Fotos leves**: o site pede as fotos à Vercel (`images` no `vercel.json`, `components/Photo.tsx`), que
+  reduz e guarda a cópia por 31 dias; o backend não manda a foto a cada visitante. Se falhar, abre a original.
 - **Segredos fracos**: em produção o backend não sobe se `JWT_SECRET` tiver menos de 32 caracteres
   ou `ALPHAHUB_WEBHOOK_SECRET` menos de 16.
 - **Senha de administrador**: mínimo 12 caracteres, com maiúscula, minúscula e número.

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AppView, FooterLogo } from '../types';
 import { MIN_AGE } from './AgeGate';
+import Photo, { PHOTO_SMALL } from './Photo';
 
 interface FooterProps {
   onNavigate: (view: AppView) => void;
@@ -25,8 +26,9 @@ const groupLogos = (logos: FooterLogo[]): [string, FooterLogo[]][] => {
 const FooterSeal: React.FC<{ logo: FooterLogo }> = ({ logo }) => {
   const [wide, setWide] = useState(false);
   return (
-    <img
-      src={logo.url}
+    <Photo
+      url={logo.url}
+      width={PHOTO_SMALL}
       alt={logo.name || 'Logo'}
       title={logo.name || undefined}
       loading="lazy"

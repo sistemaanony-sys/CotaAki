@@ -1,6 +1,7 @@
 import React from 'react';
 import { User } from '../types';
 import LogoutIcon from './icons/LogoutIcon';
+import Photo, { PHOTO_SMALL } from './Photo';
 
 interface HeaderProps {
   user: User | null;
@@ -25,7 +26,7 @@ const Header: React.FC<HeaderProps> = ({ user, logoUrl, onHome, onLogin, onRegis
             <span className="block h-10 w-[140px]" aria-hidden="true" />
           ) : logoUrl ? (
             // Logo enviada pelo painel admin ("Identidade visual")
-            <img src={logoUrl} alt="Logo" className="h-10 w-auto max-w-[180px] object-contain" />
+            <Photo url={logoUrl} width={PHOTO_SMALL} alt="Logo" className="h-10 w-auto max-w-[180px] object-contain" />
           ) : (
             <>
               <span className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">

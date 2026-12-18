@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiRequest, getErrorMessage } from '../services/api';
 import SpinnerIcon from './icons/SpinnerIcon';
+import Photo, { PHOTO_SMALL } from './Photo';
 
 interface ResultsPageProps {
   onBack: () => void;
@@ -55,7 +56,7 @@ const ResultsPage: React.FC<ResultsPageProps> = ({ onBack }) => {
           <article key={r.id} className="flex gap-4 items-center bg-white border border-gray-200 rounded-xl p-4 shadow-sm">
             <div className="w-20 h-20 shrink-0 rounded-lg overflow-hidden bg-gray-100 flex items-center justify-center">
               {r.imageUrl
-                ? <img src={r.imageUrl} alt={r.title} className="w-full h-full object-cover" loading="lazy" />
+                ? <Photo url={r.imageUrl} width={PHOTO_SMALL} alt={r.title} className="w-full h-full object-cover" loading="lazy" />
                 : <i className="fa-solid fa-trophy text-3xl text-gray-300"></i>}
             </div>
             <div className="min-w-0">

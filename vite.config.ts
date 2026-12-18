@@ -36,6 +36,10 @@ const checkBackendUrl = (apiUrl: string | undefined, captchaKey: string | undefi
     if (!csp.includes(`connect-src 'self' ${url.origin}`)) {
       throw new Error(`${file}: a CSP não libera ${url.origin}.\n${fix}`);
     }
+    // Sem isto a Vercel recusa reduzir as fotos e o servidor volta a mandar as originais
+    if (file === 'vercel.json' && !csp.includes(`"hostname": "${url.hostname}"`)) {
+      throw new Error(`vercel.json: "images" não libera ${url.hostname}.\n${fix}`);
+    }
   }
 };
 

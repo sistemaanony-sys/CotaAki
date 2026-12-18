@@ -4,6 +4,7 @@ import PlusIcon from './icons/PlusIcon';
 import MinusIcon from './icons/MinusIcon';
 import TopBuyers from './TopBuyers';
 import RaffleService from '../services/raffleService';
+import Photo, { PHOTO_BIG } from './Photo';
 
 interface RafflePageProps {
   raffle: Raffle;
@@ -70,9 +71,11 @@ const RafflePage: React.FC<RafflePageProps> = ({ raffle, initialQuantity = 0, on
       <div className="rounded-2xl overflow-hidden animate-fade-in">
         {/* Hero */}
         <div
-          className="relative bg-cover bg-center bg-gray-800 h-64 md:h-80 flex flex-col justify-center items-center text-center p-4 rounded-2xl"
-          style={raffle.imageUrl ? { backgroundImage: `url(${JSON.stringify(raffle.imageUrl)})` } : undefined}
+          className="relative bg-gray-800 h-64 md:h-80 flex flex-col justify-center items-center text-center p-4 rounded-2xl"
         >
+          {raffle.imageUrl && (
+            <Photo url={raffle.imageUrl} width={PHOTO_BIG} className="absolute inset-0 w-full h-full object-cover rounded-2xl" />
+          )}
           <div className="absolute inset-0 bg-black/55 rounded-2xl"></div>
           <div className="relative z-10">
             <h1 className="text-3xl md:text-5xl font-extrabold text-white leading-tight">{raffle.title}</h1>
