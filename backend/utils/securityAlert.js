@@ -156,13 +156,13 @@ const raiseAlert = async (type, opts = {}) => {
         let alert = await SecurityAlert.findOneAndUpdate(
             { key, ackAt: null, lastAt: { $gte: new Date(now.getTime() - DEDUP_MS) } },
             { $inc: { count: 1 }, $set },
-            { new: true }
+            { returnDocument: 'after' }
         );
 
         if (alert) {
             const target = def.escalate && alert.count >= def.escalate.at ? def.escalate.to : null;
             if (target && RANK[target] > RANK[alert.severity]) {
-                alert = await SecurityAlert.findByIdAndUpdate(alert._id, { $set: { severity: target, escalatedAt: now } }, { new: true });
+                alert = await SecurityAlert.findByIdAndUpdate(alert._id, { $set: { severity: target, escalatedAt: now } }, { returnDocument: 'after' });
                 if (alert && alert.severity === 'critico' && sendEmail) emailCritical(alert);
             }
             return alert;

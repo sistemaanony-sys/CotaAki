@@ -554,7 +554,7 @@ const confirmEmailChange = asyncHandler(async (req, res) => {
             pendingEmailAttempts: { $lt: EMAIL_CHANGE_MAX_ATTEMPTS },
         },
         { $inc: { pendingEmailAttempts: 1 } },
-        { new: true }
+        { returnDocument: 'after' }
     ).select(`${PROFILE_SELECT} +pendingEmailCodeHash +pendingEmailAttempts`);
     if (!user) {
         res.status(400);
@@ -787,7 +787,7 @@ const resetPasswordWithCode = asyncHandler(async (req, res) => {
             resetCodeAttempts: { $lt: RESET_MAX_ATTEMPTS },
         },
         { $inc: { resetCodeAttempts: 1 } },
-        { new: true }
+        { returnDocument: 'after' }
     ).select('+password +resetCodeHash +resetCodeExpires +resetCodeAttempts +totpSecret +totpLastStep');
     if (!user || (user.isAdmin && !user.totpEnabled)) {
         res.status(400);

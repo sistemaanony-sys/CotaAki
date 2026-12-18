@@ -34,7 +34,7 @@ const closeOrder = async (orderId, newStatus) => {
             const order = await Order.findOneAndUpdate(
                 { _id: orderId, status: 'pending' },
                 { $set: { status: newStatus } },
-                { session, new: true }
+                { session, returnDocument: 'after' }
             );
             if (!order) return; // já pago/fechado por outro processo
             await releaseOrderQuotas(order, session);
