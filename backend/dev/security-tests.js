@@ -363,12 +363,13 @@ function makeCpf(seed) {
         for (let i = 0; i < 3; i += 1) {
             await call('POST', '/api/auth/login', { ip, body: { email: admin.email, password: ADMIN_PW, panel: 'admin', code: await wrongCode() } });
         }
-        await sleep(200);
-        const a = await alertOf('codigo_2fa_errado', { ip });
+        // Somar e subir a gravidade são duas gravações: espera o crítico aparecer
+        const a = await alertOf('codigo_2fa_errado', { ip, severity: 'critico' });
         ok(a.count >= 3 && a.severity === 'critico', `count ${a.count} gravidade ${a.severity}`);
         await clearLimits();
     });
     await test('3 códigos 2FA errados vindos de IPs DIFERENTES → também vira CRÍTICO', async () => {
+        await clearLimits();
         const ips = [newIp(), newIp(), newIp()];
         for (const ip of ips) await call('POST', '/api/auth/login', { ip, body: { email: admin.email, password: ADMIN_PW, panel: 'admin', code: await wrongCode() } });
         ok((await alertOf('codigo_2fa_errado', { ip: ips[0] })).severity === 'alto', 'o 1º deveria ser alto');
@@ -1285,6 +1286,7 @@ function makeCpf(seed) {
         flow.numbers = group.numbers;
         const st = await call('GET', `/api/payment/orders/${flow.order.orderId}`, { token: flow.token });
         ok(st.data.data.status === 'paid', `pedido ${st.data.data.status}`);
+        await sleep(3100); // a lista pública guarda a contagem por 3 s
         const pub = await call('GET', `/api/raffles/${flow.raffleId}`);
         ok(pub.data.data.soldQuotas === 10, `vendidas no site: ${pub.data.data.soldQuotas}`);
     });
@@ -1321,6 +1323,119 @@ function makeCpf(seed) {
         const r = await call('POST', '/api/admin/2fa/disable', { token: panelToken, body: { password: 'senha-errada', code: '000000' } });
         ok(r.status === 400, `status ${r.status}`);
         ok((await call('GET', '/api/admin/stats', { token: panelToken })).status === 200, 'sessão caiu');
+    });
+
+    console.log('\n== 10b. Muita gente ao mesmo tempo (o servidor não pode travar) ==');
+    await clearLimits();
+    const { pickRandomAvailable } = need('services/randomQuotas');
+    const pw = need('utils/passwordHash');
+    await test('15 cadastros no MESMO instante → todos entram, cada um com seu número (antes: "Registro duplicado")', async () => {
+        const people = Array.from({ length: 15 }, (_, i) => ({ name: 'Cliente Junto', email: `junto${i}@exemplo.com`, phone: `2197766${String(i).padStart(4, '0')}`, cpf: makeCpf(880000 + i), password: `Girassol${i}Azul!9` }));
+        const res = await Promise.all(people.map((body) => call('POST', '/api/auth/register', { body })));
+        ok(res.every((r) => r.status === 201), res.filter((r) => r.status !== 201).map((r) => `${r.status} ${r.data && r.data.message}`).join(' | '));
+        const docs = await User.find({ email: /^junto\d+@/ }).select('+password');
+        ok(new Set(docs.map((d) => d.sequentialId)).size === 15, 'número de cliente repetido');
+        ok(docs.every((d) => /^\$2[aby]\$12\$/.test(d.password)), 'senha gravada sem o embaralhamento de custo 12');
+        const login = await call('POST', '/api/auth/login', { body: { email: people[3].email, password: people[3].password } });
+        ok(login.status === 200, `login depois do cadastro: ${login.status} ${JSON.stringify(login.data)}`);
+    });
+    await test('Fila de senhas cheia → "aguarde alguns segundos" (503) e alarme; o resto do site responde na hora', async () => {
+        const hash = require('bcryptjs').hashSync('certa', 11);
+        const all = Array.from({ length: pw.MAX_WAITING + 20 }, () => pw.comparePassword('errada', hash).then(() => 'ok', (e) => e.status));
+        const login = await call('POST', '/api/auth/login', { body: { email: 'junto1@exemplo.com', password: 'Girassol1Azul!9' } });
+        const t = Date.now();
+        const list = await call('GET', '/api/raffles');
+        const took = Date.now() - t;
+        ok(login.status === 503 && /Aguarde/.test(login.data.message), `login com a fila cheia: ${login.status} ${JSON.stringify(login.data)}`);
+        ok(list.status === 200 && took < 2000, `lista levou ${took} ms`);
+        const results = await Promise.all(all);
+        ok(results.filter((r) => r === 503).length >= 15 && results.filter((r) => r === 'ok').length >= pw.MAX_WAITING, `recusados ${results.filter((r) => r === 503).length}`);
+        await alertOf('servidor_sobrecarregado');
+        ok((await call('POST', '/api/auth/login', { body: { email: 'junto1@exemplo.com', password: 'Girassol1Azul!9' } })).status === 200, 'não voltou ao normal depois da fila');
+    });
+    await test('Sorteio dos números da compra: só livres, sem repetir, sem favorecer números baixos, e pega até o último', async () => {
+        const raffle = { _id: new mongoose.Types.ObjectId(), totalQuotas: 4000 };
+        await Quota.insertMany(Array.from({ length: 4000 }, (_, i) => ({ raffleId: raffle._id, number: String(i + 1).padStart(4, '0'), status: 'available' })));
+        let low = 0;
+        for (let i = 0; i < 300; i += 1) {
+            const got = await pickRandomAvailable(raffle, 10, null);
+            ok(got.length === 10 && new Set(got.map((q) => q.number)).size === 10, `rodada ${i}: ${got.length}`);
+            low += got.filter((q) => Number(q.number) <= 2000).length;
+        }
+        ok(low > 1350 && low < 1650, `metade baixa saiu ${low} de 3000 (esperado perto de 1500)`);
+        // Quase esgotada: sobram 15 espalhadas
+        const keep = (await pickRandomAvailable(raffle, 15, null)).map((q) => q._id);
+        await Quota.updateMany({ raffleId: raffle._id, _id: { $nin: keep } }, { $set: { status: 'sold' } });
+        const last = await pickRandomAvailable(raffle, 10, null);
+        ok(last.length === 10 && last.every((q) => keep.some((id) => String(id) === String(q._id))), `quase esgotada: ${last.length}`);
+        ok((await pickRandomAvailable(raffle, 40, null)).length === 15, 'pediu mais do que existe');
+        // Rifa antiga, com números em outro formato
+        await Quota.deleteMany({ raffleId: raffle._id });
+        await Quota.insertMany(Array.from({ length: 50 }, (_, i) => ({ raffleId: raffle._id, number: String(i + 1), status: 'available' })));
+        ok((await pickRandomAvailable(raffle, 10, null)).length === 10, 'formato antigo');
+        await Quota.deleteMany({ raffleId: raffle._id });
+    });
+    await test('40 visitantes abrindo a lista juntos → o banco conta as cotas uma vez só', async () => {
+        await sleep(3100);
+        const original = Quota.aggregate;
+        let counts = 0;
+        Quota.aggregate = function aggregate(...args) { counts += 1; return original.apply(this, args); };
+        try {
+            const res = await Promise.all(Array.from({ length: 40 }, () => call('GET', '/api/raffles')));
+            ok(res.every((r) => r.status === 200) && counts <= 2, `${counts} contagens no banco`);
+        } finally {
+            Quota.aggregate = original;
+        }
+    });
+
+    await test('Painel aberto: alarmes e sino só mandam a lista de novo quando algo muda', async () => {
+        await clearLimits();
+        // O próprio login gera um alarme (IP novo): espera gravar, senão a lista muda no meio
+        const loginIp = newIp();
+        const token = await panelLogin('SenhaDoTerminal2026Z', loginIp);
+        await alertOf('novo_ip_admin', { ip: loginIp });
+        for (const url of ['/api/admin/security/alerts?status=abertos&page=1', '/api/admin/notifications?x=1']) {
+            const full = await call('GET', url, { token });
+            ok(full.status === 200 && Array.isArray(full.data.data) && full.data.version, `${url}: ${JSON.stringify(full.data).slice(0, 150)}`);
+            const same = await call('GET', `${url}&v=${full.data.version}`, { token });
+            ok(same.data.unchanged === true && same.data.data === undefined && JSON.stringify(same.data).length < 100, `${url} repetiu a lista`);
+        }
+        const before = await call('GET', '/api/admin/security/alerts?status=abertos&page=1', { token });
+        const ip = newIp();
+        await call('GET', '/.env', { ip });
+        await alertOf('varredura', { ip });
+        const after = await call('GET', `/api/admin/security/alerts?status=abertos&page=1&v=${before.data.version}`, { token });
+        ok(!after.data.unchanged && after.data.data.some((a) => a.ip === ip), 'ataque novo não apareceu na consulta seguinte');
+    });
+    await test('Tela do PIX: consulta curta enquanto espera; completa quando muda', async () => {
+        await clearLimits();
+        const r = await Raffle.create({ title: 'Rifa Resumo', pricePerQuota: 1, totalQuotas: 100, availableQuotas: 100, isActive: true, status: 'active', federalContest: '6140', drawDate: new Date(Date.now() + 86400000) });
+        await Quota.insertMany(Array.from({ length: 100 }, (_, i) => ({ raffleId: r._id, number: String(i + 1).padStart(3, '0'), status: 'available' })));
+        const token = await ppCustomer(40, 'Renata Resumo');
+        const o = await call('POST', '/api/payment/create-order', { token, body: { raffleId: String(r._id), quantity: 10 } });
+        ok(o.status === 200, `${o.status} ${JSON.stringify(o.data)}`);
+        const short = await call('GET', `/api/payment/orders/${o.data.orderId}?resumo=1`, { token });
+        ok(short.data.data.status === 'pending' && !short.data.data.numbers && !short.data.data.pixCopyPaste, JSON.stringify(short.data));
+        await Order.updateOne({ _id: o.data.orderId }, { $set: { status: 'paid', paidAt: new Date() } });
+        const done = await call('GET', `/api/payment/orders/${o.data.orderId}?resumo=1`, { token });
+        ok(done.data.data.status === 'paid' && done.data.data.numbers.length === 10, JSON.stringify(done.data));
+    });
+    await test('Trocar a logo apaga a anterior do banco (não acumula imagem sem uso)', async () => {
+        await clearLimits();
+        const token = await panelLogin('SenhaDoTerminal2026Z');
+        const files = () => mongoose.connection.db.collection('images.files').countDocuments();
+        const png = (n) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(200, n)]);
+        const send = async (n) => {
+            const fd = new FormData();
+            fd.append('image', new Blob([png(n)], { type: 'image/png' }), 'logo.png');
+            const res = await fetch(`${BASE}/api/admin/settings/logo`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Forwarded-For': newIp() }, body: fd });
+            ok(res.status === 200, `envio da logo: ${res.status} ${await res.text()}`);
+        };
+        await send(1);
+        const first = await files();
+        await send(2);
+        await send(3);
+        ok((await files()) === first, `imagens no banco: ${first} → ${await files()}`);
     });
 
     console.log('\n== 11. Simulador de PIX ==');

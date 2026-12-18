@@ -3,6 +3,7 @@ const SecurityAlert = require('../models/SecurityAlert');
 const { SOUND_SEVERITIES } = require('../utils/securityAlert');
 const { audit } = require('../utils/audit');
 const { isObjectIdString } = require('../utils/http');
+const { sendIfChanged } = require('../utils/pollReply');
 
 const PAGE_SIZE = 30;
 
@@ -44,19 +45,19 @@ const listAlerts = asyncHandler(async (req, res) => {
     const counts = { critico: 0, alto: 0, medio: 0, baixo: 0 };
     open.forEach((c) => { if (c._id in counts) counts[c._id] = c.n; });
 
-    res.json({
-        success: true,
+    sendIfChanged(req, res, {
         status,
         page,
         pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
         counts,
+        data: items.map(format),
+    }, {
         // IP de quem está olhando, como o servidor enxerga: se for um IP interno
         // (10.x, 172.16–31.x, 192.168.x, 100.64.x), o TRUST_PROXY está errado e os
         // alarmes e limites por IP não estão vendo o IP real dos visitantes.
         viewerIp: req.ip,
         // Cadeia completa (do visitante ao servidor), para conferir quando algo parecer errado
         viewerChain: String(req.headers['x-forwarded-for'] || '').slice(0, 300),
-        data: items.map(format),
     });
 });
 

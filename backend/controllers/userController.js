@@ -1,5 +1,5 @@
 const asyncHandler = require('express-async-handler');
-const bcrypt = require('bcryptjs');
+const { hashPassword, hashPasswordSync, comparePassword } = require('../utils/passwordHash');
 const crypto = require('crypto');
 const generateToken = require('../utils/generateToken');
 const User = require('../models/User');
@@ -43,7 +43,7 @@ const RECOVERY_CODES_PER_DAY = 5;
 
 // Hash fixo usado quando o e-mail não existe: o login leva o mesmo tempo
 // nos dois casos, então não dá para descobrir quais e-mails têm conta.
-const DUMMY_HASH = bcrypt.hashSync('senha-inexistente-para-tempo-constante', 12);
+const DUMMY_HASH = hashPasswordSync('senha-inexistente-para-tempo-constante');
 
 // O schema grava o e-mail em minúsculas; a busca precisa fazer o mesmo,
 // senão quem se cadastrou com letra maiúscula não consegue logar.
@@ -171,7 +171,7 @@ const authUser = asyncHandler(async (req, res) => {
     // A senha é sempre conferida (mesmo tempo de resposta em todos os casos)
     const locked = await accountLock.remaining(email);
     const user = await User.findOne({ email }).select('+password +totpSecret +totpLastStep');
-    const ok = await bcrypt.compare(password, user ? user.password : DUMMY_HASH);
+    const ok = await comparePassword(password, user ? user.password : DUMMY_HASH);
     const has2fa = Boolean(user && user.isAdmin && user.totpEnabled);
     let codeVerified = false;
 
@@ -324,12 +324,19 @@ const registerUser = asyncHandler(async (req, res) => {
     }
 
     // Somente estes campos são aceitos (isAdmin nunca vem do cliente).
-    // Dois cadastros simultâneos podem disputar o mesmo número sequencial:
+    // A senha é embaralhada UMA vez, antes de escolher o número do cliente. Antes isso
+    // ficava entre escolher o número e gravar: com vários cadastros juntos, quase todos
+    // disputavam o mesmo número, refaziam a conta pesada e travavam o servidor.
+    const passwordHash = await hashPassword(password);
+
+    // Dois cadastros simultâneos ainda podem disputar o mesmo número sequencial:
     // nesse caso tenta de novo em vez de devolver erro ao cliente.
     let user;
     for (let attempt = 1; ; attempt += 1) {
         try {
-            user = await User.create({ name, email, phone, cpf, password });
+            user = new User({ name, email, phone, cpf, password: passwordHash });
+            user.$locals.passwordHashed = true;
+            await user.save();
             break;
         } catch (error) {
             // Dois cadastros simultâneos com o mesmo e-mail: mesma mensagem neutra
@@ -338,7 +345,8 @@ const registerUser = asyncHandler(async (req, res) => {
                 throw new Error(EMAIL_UNAVAILABLE);
             }
             const sequentialClash = error.code === 11000 && error.keyValue && 'sequentialId' in error.keyValue;
-            if (!sequentialClash || attempt >= 5) throw error;
+            if (!sequentialClash || attempt >= 30) throw error;
+            await new Promise((resolve) => { setTimeout(resolve, Math.random() * 25 * attempt); });
         }
     }
 

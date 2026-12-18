@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import SpinnerIcon from './icons/SpinnerIcon';
-import { apiRequest, getErrorMessage, ApiError } from '../services/api';
+import { apiRequest, getErrorMessage, ApiError, isServerUnreachable, waitForServer } from '../services/api';
 import RaffleService from '../services/raffleService';
 import PixBox from './PixBox';
 import { formatCpf, isValidCpf } from '../utils/formatters';
@@ -28,6 +28,15 @@ interface MyOrder {
   totalAmount: number;
 }
 
+// GET /api/payment/orders (pedidos ainda a pagar, com o PIX)
+interface PendingOrder extends MyOrder {
+  quantity: number;
+  pixCopyPaste: string | null;
+  pixQRCode: string | null;
+  expiresAt: string;
+  processorNotice?: string | null;
+}
+
 interface PaymentPageProps {
   raffleId: string;
   raffleTitle: string;
@@ -38,10 +47,15 @@ interface PaymentPageProps {
   onGoToMyNumbers: () => void;
 }
 
-type Status = 'CREATING' | 'NEED_CPF' | 'AWAITING_PAYMENT' | 'PAID' | 'CLOSED' | 'ERROR';
+type Status = 'CREATING' | 'RECONNECTING' | 'NEED_CPF' | 'AWAITING_PAYMENT' | 'PAID' | 'CLOSED' | 'ERROR';
 
 // Intervalo da consulta "o pagamento já caiu?"
 const POLL_MS = 5000;
+// Servidor fora do ar ao gerar o PIX: espera voltar e tenta de novo sozinho
+const RECONNECT_MS = 120000;
+const MAX_RECONNECTS = 2;
+// Consultas seguidas sem resposta até avisar o cliente que está na tela do PIX
+const OFFLINE_AFTER = 3;
 
 const PaymentPage: React.FC<PaymentPageProps> = ({
   raffleId, raffleTitle, quantity, totalPrice, authToken, onBack, onGoToMyNumbers,
@@ -55,9 +69,17 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
   // Evita criar o pedido (e reservar cotas) duas vezes — o StrictMode do React
   // executa os efeitos em dobro no modo de desenvolvimento.
   const requested = useRef(false);
+  // Cliente saiu da tela: para de tentar reconectar (e não gera um PIX que ninguém vê)
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; };
+  }, []);
+  const [canRetry, setCanRetry] = useState(false);
+  const [offline, setOffline] = useState(false);
 
   // O CPF só é enviado na primeira compra (o banco exige); depois fica no cadastro.
-  const createOrder = (typedCpf?: string) => {
+  const createOrder = (typedCpf?: string, reconnects = 0) => {
     setStatus('CREATING');
     apiRequest<OrderResponse>('/payment/create-order', {
       method: 'POST',
@@ -78,9 +100,54 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
           setStatus('NEED_CPF');
           return;
         }
+        if (isServerUnreachable(err) && reconnects < MAX_RECONNECTS) {
+          reconnect(typedCpf, reconnects + 1);
+          return;
+        }
+        // Falha passageira (servidor, gateway ou muita gente comprando): dá para tentar de novo
+        setCanRetry(err instanceof ApiError && (err.status === 0 || err.status === 409 || err.status >= 500));
         setError(getErrorMessage(err, 'Falha ao criar o pedido de pagamento.'));
         setStatus('ERROR');
       });
+  };
+
+  // O servidor não respondeu: espera voltar. A conexão pode ter caído DEPOIS de o pedido
+  // ser criado; nesse caso mostra o PIX que já existe em vez de reservar outros números.
+  const reconnect = async (typedCpf: string | undefined, reconnects: number) => {
+    setStatus('RECONNECTING');
+    const back = await waitForServer(RECONNECT_MS, () => left.current);
+    if (left.current) return;
+    if (!back) {
+      setCanRetry(true);
+      setError('Nosso servidor está demorando a responder. Nenhum valor foi cobrado de você. Aguarde um pouco e tente de novo.');
+      setStatus('ERROR');
+      return;
+    }
+    try {
+      const { data } = await apiRequest<{ success: boolean; data: PendingOrder[] }>(
+        `/payment/orders?raffleId=${encodeURIComponent(raffleId)}`, { token: authToken },
+      );
+      const existing = data.find((o) => o.quantity === quantity && o.pixCopyPaste);
+      if (left.current) return;
+      if (existing) {
+        setOrder({
+          success: true,
+          orderId: existing.orderId,
+          pixQRCode: existing.pixQRCode,
+          pixCopyPaste: existing.pixCopyPaste as string,
+          transactionId: '',
+          reservedQuotaNumbers: existing.numbers,
+          totalAmount: existing.totalAmount,
+          expiresAt: existing.expiresAt,
+          processorNotice: existing.processorNotice,
+        });
+        setStatus('AWAITING_PAYMENT');
+        return;
+      }
+    } catch {
+      // segue para gerar o pedido
+    }
+    if (!left.current) createOrder(typedCpf, reconnects);
   };
 
   useEffect(() => {
@@ -104,13 +171,28 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
   useEffect(() => {
     if (status !== 'AWAITING_PAYMENT' || !order) return undefined;
     let cancelled = false;
-    const check = () => apiRequest<{ success: boolean; data: MyOrder }>(`/payment/orders/${order.orderId}`, { token: authToken })
-      .then(({ data }) => {
-        if (cancelled || data.status === 'pending') return;
-        setResult(data);
-        setStatus(data.status === 'paid' ? 'PAID' : 'CLOSED');
-      })
-      .catch(() => { /* falha momentânea de rede: tenta de novo no próximo ciclo */ });
+    let busy = false; // servidor lento: não empilha consultas
+    let fails = 0;
+    const check = () => {
+      if (busy) return;
+      busy = true;
+      apiRequest<{ success: boolean; data: MyOrder }>(`/payment/orders/${order.orderId}?resumo=1`, { token: authToken })
+        .then(({ data }) => {
+          fails = 0;
+          if (cancelled) return;
+          setOffline(false);
+          if (data.status === 'pending') return;
+          setResult(data);
+          setStatus(data.status === 'paid' ? 'PAID' : 'CLOSED');
+        })
+        .catch((err) => {
+          // Falha momentânea: tenta de novo no próximo ciclo. Várias seguidas: avisa.
+          if (!isServerUnreachable(err)) return;
+          fails += 1;
+          if (!cancelled && fails >= OFFLINE_AFTER) setOffline(true);
+        })
+        .finally(() => { busy = false; });
+    };
     const timer = setInterval(check, POLL_MS);
     return () => { cancelled = true; clearInterval(timer); };
   }, [status, order, authToken]);
@@ -160,6 +242,18 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
       );
     }
 
+    if (status === 'RECONNECTING') {
+      return (
+        <div className="text-center py-10" role="status">
+          <div className="flex justify-center mb-4"><SpinnerIcon className="animate-spin h-8 w-8 text-emerald-600" /></div>
+          <p className="text-gray-900 font-semibold mb-2">Só mais um instante...</p>
+          <p className="text-gray-600 text-sm">
+            Nosso servidor está demorando a responder. Não precisa fazer nada: seu PIX é gerado sozinho assim que ele voltar.
+          </p>
+        </div>
+      );
+    }
+
     if (status === 'NEED_CPF') {
       return (
         <form onSubmit={submitCpf} className="text-center">
@@ -192,9 +286,15 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
         <div className="text-center">
           <h1 className="text-2xl font-bold text-red-600 mb-4">Não foi possível gerar o pagamento</h1>
           <p className="text-gray-600 mb-6">{error}</p>
-          <button type="button" onClick={onBack} className="btn-primary text-white py-3 px-6 rounded-xl font-semibold">
-            Voltar para a rifa
-          </button>
+          {canRetry ? (
+            <button type="button" onClick={() => createOrder()} className="btn-primary text-white py-3 px-6 rounded-xl font-semibold">
+              Tentar de novo
+            </button>
+          ) : (
+            <button type="button" onClick={onBack} className="btn-primary text-white py-3 px-6 rounded-xl font-semibold">
+              Voltar para a rifa
+            </button>
+          )}
         </div>
       );
     }
@@ -264,10 +364,17 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
           </div>
         </div>
 
-        <p className="text-sm text-gray-500 mb-3 flex items-center justify-center gap-2">
-          <SpinnerIcon className="animate-spin h-4 w-4 text-emerald-600" />
-          Aguardando a confirmação do banco — esta tela atualiza sozinha.
-        </p>
+        {offline ? (
+          <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-3" role="status">
+            Estamos reconectando com o nosso servidor. Se você já pagou, fique tranquilo: o pagamento está no banco e
+            seus números são confirmados assim que a conexão voltar. Não pague de novo.
+          </p>
+        ) : (
+          <p className="text-sm text-gray-500 mb-3 flex items-center justify-center gap-2">
+            <SpinnerIcon className="animate-spin h-4 w-4 text-emerald-600" />
+            Aguardando a confirmação do banco — esta tela atualiza sozinha.
+          </p>
+        )}
 
         {/* Pagou e a tela ainda não mudou: pede ao servidor que confira no banco agora */}
         <button
@@ -294,7 +401,7 @@ const PaymentPage: React.FC<PaymentPageProps> = ({
 
   return (
     <div className="bg-white border border-gray-200 rounded-2xl shadow-xl p-8 md:p-12 w-full max-w-md mx-auto animate-fade-in mt-10">
-      {status !== 'CREATING' && status !== 'PAID' && (
+      {status !== 'CREATING' && status !== 'RECONNECTING' && status !== 'PAID' && (
         <button type="button" onClick={onBack} className="text-emerald-700 hover:text-emerald-800 font-medium mb-6">Voltar</button>
       )}
       {renderContent()}

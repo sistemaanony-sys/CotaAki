@@ -12,6 +12,7 @@ const { audit } = require('../utils/audit');
 const { raiseAlert } = require('../utils/securityAlert');
 const { normalizeCpf, isValidCpf } = require('../utils/cpf');
 const { refundAmount } = require('../utils/money');
+const { pickRandomAvailable } = require('../services/randomQuotas');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -66,8 +67,10 @@ const createOrder = asyncHandler(async (req, res) => {
     // Só as quantidades que o site oferece (pacotes ou de 10 em 10). Outra
     // quantidade só chega alterando o pedido por fora do site: vira alarme.
     if (quantity % QUANTITY_STEP !== 0) {
-        const available = await Quota.countDocuments({ raffleId: raffle._id, status: 'available' });
-        if (!isOfferedQuantity(raffle, quantity, available)) {
+        // Contar as cotas livres é caro numa rifa grande: só quando não é um pacote
+        const offered = isOfferedQuantity(raffle, quantity, Infinity)
+            || isOfferedQuantity(raffle, quantity, await Quota.countDocuments({ raffleId: raffle._id, status: 'available' }));
+        if (!offered) {
             raiseAlert('quantidade_fora_das_opcoes', { req, user: req.user, detail: `${quantity} cota(s) na rifa ${raffle._id}` });
             res.status(400);
             throw new Error(`Escolha um dos pacotes ou uma quantidade de ${QUANTITY_STEP} em ${QUANTITY_STEP} cotas.`);
@@ -147,11 +150,7 @@ const createOrder = asyncHandler(async (req, res) => {
             if (!stillOpen) throw httpError(409, 'As vendas desta rifa foram encerradas');
 
             // Sorteia os números entre os disponíveis (nunca em sequência)
-            const availableQuotas = await Quota.aggregate([
-                { $match: { raffleId: raffle._id, status: 'available' } },
-                { $sample: { size: quantity } },
-                { $project: { _id: 1, number: 1 } },
-            ]).session(session);
+            const availableQuotas = await pickRandomAvailable(raffle, quantity, session);
 
             if (availableQuotas.length < quantity) {
                 throw httpError(409, `Restam apenas ${availableQuotas.length} cotas disponíveis`);
@@ -1067,7 +1066,13 @@ const getMyOrder = asyncHandler(async (req, res) => {
         gatewayCheck = r.check;
         retryInSec = r.retryInSec;
     }
-    res.json({ success: true, data: { ...formatMyOrder(order), gatewayCheck, ...(retryInSec ? { retryInSec } : {}) } });
+    const data = formatMyOrder(order);
+    // A tela do PIX pergunta a cada 5 s e já tem o código e os números: enquanto
+    // nada mudou, a resposta é só a situação (500 cotas = 5 KB a menos por consulta)
+    if (req.query.resumo === '1' && data.status === 'pending') {
+        return res.json({ success: true, data: { orderId: data.orderId, status: data.status, expiresAt: data.expiresAt } });
+    }
+    return res.json({ success: true, data: { ...data, gatewayCheck, ...(retryInSec ? { retryInSec } : {}) } });
 });
 
 // @desc    Pedidos do cliente logado ainda aguardando pagamento (com o PIX),

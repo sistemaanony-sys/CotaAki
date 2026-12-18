@@ -199,6 +199,31 @@ function paintHeader() {
     $('userInitials').textContent = name.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '—';
 }
 
+// Foto de celular ou arte pronta chega com 1 a 5 MB, e cada visitante do site baixa a
+// imagem inteira do servidor. Antes de enviar, o próprio navegador reduz para o tamanho
+// em que ela aparece (WebP). Se não der para reduzir, vai a original.
+async function lightImage(file, maxSide) {
+    if (!file || file.type === 'image/gif') return file; // GIF pode ser animado
+    try {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        const blob = await new Promise((resolve) => { canvas.toBlob(resolve, 'image/webp', 0.82); });
+        if (!blob || blob.type !== 'image/webp' || blob.size >= file.size) return file;
+        return new File([blob], 'imagem.webp', { type: 'image/webp' });
+    } catch {
+        return file;
+    }
+}
+const PHOTO_SIDE = 1280; // foto da rifa (tela cheia do celular, com nitidez)
+const LOGO_SIDE = 600; // logo e selos do rodapé
+
 // ---------- Notificações (sino): vendas, estornos, reembolsos, atendimento ----------
 // O "lido" fica neste navegador (cada admin tem o seu).
 const NOTIF_SEEN_KEY = 'rafflehub.admin.notifSeenAt';
@@ -209,7 +234,7 @@ const NOTIF_STYLE = {
     reembolso: ['fa-hand-holding-usd', 'bg-amber-100 text-amber-700'],
     atendimento: ['fa-headset', 'bg-blue-100 text-blue-700'],
 };
-const notif = { items: [], known: null, timer: null, seenAt: 0 };
+const notif = { items: [], known: null, timer: null, seenAt: 0, last: null };
 const BASE_TITLE = document.title;
 
 // Estado dos alarmes de segurança (declarado aqui: o sino também consulta)
@@ -219,6 +244,7 @@ const sec = {
     timer: null, flashTimer: null, audio: null, osc: null,
     soundOn: true, snoozed: false, lastSirenAt: 0,
     pendingSeverity: null, pendingForce: false, resumeWaiting: false,
+    last: null, // última resposta completa: "nada mudou" reaproveita
 };
 
 const readSeen = () => { try { return Number(localStorage.getItem(NOTIF_SEEN_KEY)) || 0; } catch { return 0; } };
@@ -260,7 +286,10 @@ function renderNotifications() {
 async function loadNotifications() {
     if (!authToken || locked) return;
     try {
-        const { data } = await api('/api/admin/notifications');
+        const res = await api(`/api/admin/notifications?v=${notif.last ? notif.last.version : ''}`);
+        if (!res.unchanged) notif.last = res;
+        if (!notif.last) return;
+        const { data } = notif.last;
         // Avisos que chegaram desde a última consulta (não na primeira carga)
         const fresh = notif.known ? data.filter((n) => !notif.known.has(n.id)) : [];
         notif.known = new Set(data.map((n) => n.id));
@@ -283,6 +312,7 @@ async function loadNotifications() {
 function startNotifications() {
     notif.seenAt = readSeen();
     notif.known = null;
+    notif.last = null;
     clearInterval(notif.timer);
     loadNotifications();
     notif.timer = setInterval(loadNotifications, NOTIF_POLL_MS);
@@ -293,6 +323,7 @@ function stopNotifications() {
     notif.timer = null;
     notif.items = [];
     notif.known = null;
+    notif.last = null;
     if (!sec.flashTimer) document.title = BASE_TITLE;
     $('notifPanel').classList.add('hidden');
 }
@@ -525,7 +556,10 @@ function updateAlarmUi() {
 async function pollSecurity() {
     if (!authToken || locked) return;
     try {
-        const res = await api('/api/admin/security/alerts?status=abertos&page=1');
+        const answer = await api(`/api/admin/security/alerts?status=abertos&page=1&v=${sec.last ? sec.last.version : ''}`);
+        if (!answer.unchanged) sec.last = answer;
+        const res = sec.last;
+        if (!res) return;
         sec.counts = res.counts;
         sec.openItems = res.data;
         const fresh = detectFresh(res.data);
@@ -546,6 +580,7 @@ async function pollSecurity() {
 function startSecurity() {
     clearInterval(sec.timer);
     sec.known = null;
+    sec.last = null;
     sec.snoozed = false;
     sec.lastSirenAt = 0;
     pollSecurity();
@@ -556,6 +591,7 @@ function stopSecurity() {
     clearInterval(sec.timer);
     sec.timer = null;
     sec.known = null;
+    sec.last = null;
     sec.counts = null;
     sec.listItems = [];
     sec.openItems = [];
@@ -983,7 +1019,7 @@ $('footerLogoAddBtn').addEventListener('click', async (e) => {
     const file = $('footerLogoFile').files[0];
     if (!file) return showStatus('footerLogosStatus', 'Escolha a imagem da logo', 'error');
     const form = new FormData();
-    form.append('image', file);
+    form.append('image', await lightImage(file, LOGO_SIDE));
     form.append('name', $('footerLogoName').value.trim());
     form.append('group', $('footerLogoGroup').value.trim());
     form.append('link', $('footerLogoLink').value.trim());
@@ -1038,7 +1074,7 @@ document.addEventListener('click', async (e) => {
             const file = $('logoFile').files[0];
             if (!file) return showStatus('brandStatus', 'Escolha a imagem da logo', 'error');
             const form = new FormData();
-            form.append('image', file);
+            form.append('image', await lightImage(file, LOGO_SIDE));
             btn.disabled = true;
             data = await api(`/api/admin/settings/${kind}`, { method: 'POST', body: form, isForm: true });
             $('logoFile').value = '';
@@ -1763,7 +1799,7 @@ async function saveRaffleEdits() {
     if (dateChanged && drawAt.getTime() <= Date.now()) return showStatus('raffleStatus', 'A data do sorteio precisa ser no futuro', 'error');
     if (contestChanged) form.append('federalContest', contest);
     if (dateChanged) form.append('drawDate', drawAt.toISOString());
-    if (image) form.append('image', image);
+    if (image) form.append('image', await lightImage(image, PHOTO_SIDE));
 
     if (![...form.keys()].length) return showStatus('raffleStatus', 'Nada foi alterado.', 'info');
     if ((contestChanged || dateChanged) && raffle.soldQuotas > 0
@@ -1825,10 +1861,9 @@ $('createRaffleForm').addEventListener('submit', async (e) => {
     form.append('federalContest', contest);
     form.append('drawDate', drawAt.toISOString());
     if (top.prizes.length) form.append('topBuyerPrizes', JSON.stringify(top.prizes));
-    if (image) form.append('image', image);
-
     const btn = $('createRaffleBtn');
     btn.disabled = true;
+    if (image) form.append('image', await lightImage(image, PHOTO_SIDE));
     showStatus('raffleStatus', `Criando rifa e gerando ${total.toLocaleString('pt-BR')} cotas... isso pode levar alguns segundos.`, 'info');
 
     try {

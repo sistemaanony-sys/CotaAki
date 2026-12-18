@@ -270,7 +270,8 @@ const RaffleList: React.FC<RaffleListProps> = ({ onRaffleSelect, onLoaded, onOpe
 
   useEffect(() => {
     loadRaffles();
-    const interval = setInterval(() => loadRaffles(true), REFRESH_MS);
+    // Aba escondida não consulta: ninguém está vendo
+    const interval = setInterval(() => { if (!document.hidden) loadRaffles(true); }, REFRESH_MS);
     return () => clearInterval(interval);
   }, [loadRaffles]);
 

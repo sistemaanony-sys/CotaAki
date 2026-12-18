@@ -216,7 +216,8 @@ const MyNumbersPage: React.FC<MyNumbersPageProps> = ({ user, authToken, onNewPur
   const hasPending = purchases.some((p) => p.pendingNumbers.length > 0);
   useEffect(() => {
     if (!hasPending) return undefined;
-    const timer = setInterval(() => load(true), 10000);
+    // Aba escondida não consulta (a lista pode ter centenas de números)
+    const timer = setInterval(() => { if (!document.hidden) load(true); }, 10000);
     return () => clearInterval(timer);
   }, [hasPending, load]);
 

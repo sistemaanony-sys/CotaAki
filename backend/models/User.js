@@ -1,13 +1,9 @@
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
+const { hashPassword, comparePassword, isOutdatedHash } = require('../utils/passwordHash');
 
 const { randomUUID } = require('crypto');
 
 const generateUUID = () => randomUUID();
-
-// Custo do bcrypt: cada +1 dobra o tempo para "quebrar" uma senha se o banco vazar.
-// 12 = ~4x mais lento para o atacante que o antigo 10 (e ~0,3 s por login).
-const BCRYPT_ROUNDS = 12;
 
 const userSchema = mongoose.Schema({
     leadId: {
@@ -247,7 +243,7 @@ userSchema.methods.addRaffleParticipation = function(raffleId, quotasPurchased, 
 
 userSchema.methods.matchPassword = async function (enteredPassword) {
     if (!this.password) throw new Error('Senha não carregada: use .select(\'+password\') na consulta');
-    return await bcrypt.compare(enteredPassword, this.password);
+    return comparePassword(enteredPassword, this.password);
 };
 
 // Criptografa a senha apenas quando ela foi alterada. O `return` é essencial:
@@ -257,9 +253,11 @@ userSchema.pre('save', async function () {
     if (!this.isModified('password')) {
         return;
     }
+    // Cadastro: a senha já chega embaralhada (ver registerUser), para a conta não ser
+    // refeita a cada disputa pelo número do cliente
+    if (this.isNew && this.$locals.passwordHashed) return;
 
-    const salt = await bcrypt.genSalt(BCRYPT_ROUNDS);
-    this.password = await bcrypt.hash(this.password, salt);
+    this.password = await hashPassword(this.password);
     // 1 s de folga: o token emitido logo após a troca continua válido.
     // Na atualização automática do hash (mesma senha) os logins não caem.
     if (!this.isNew && !this.$locals.rehashOnly) this.passwordChangedAt = new Date(Date.now() - 1000);
@@ -267,11 +265,7 @@ userSchema.pre('save', async function () {
 
 // Hash antigo (custo menor) → recalcula com o custo atual no próximo login certo
 userSchema.methods.needsRehash = function () {
-    try {
-        return bcrypt.getRounds(this.password) < BCRYPT_ROUNDS;
-    } catch {
-        return false;
-    }
+    return isOutdatedHash(this.password);
 };
 
 const User = mongoose.model('User', userSchema);

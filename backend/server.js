@@ -236,7 +236,8 @@ app.get('/api/health', (req, res) => {
 
 // Registro de auditoria: toda ação de administrador que altera dados
 app.use(['/api/admin', '/api/raffles'], (req, res, next) => {
-    if (req.method !== 'GET') {
+    // Marcar alarmes como vistos já tem registro próprio ("alarmes_vistos")
+    if (req.method !== 'GET' && !req.originalUrl.startsWith('/api/admin/security/alerts/ack')) {
         res.on('finish', () => {
             if (req.user && req.user.isAdmin) {
                 audit(`${req.method} ${req.originalUrl.split('?')[0]}`, { user: req.user, req, status: res.statusCode });

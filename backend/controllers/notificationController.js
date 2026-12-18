@@ -2,6 +2,7 @@ const asyncHandler = require('express-async-handler');
 const Order = require('../models/Order');
 const SupportTicket = require('../models/SupportTicket');
 const { brl, refundAmount } = require('../utils/money');
+const { sendIfChanged } = require('../utils/pollReply');
 
 // Avisos do sino do painel: vendas pagas, estornos, reembolsos pendentes e
 // mensagens novas no atendimento (últimos 7 dias). Não grava nada: o "lido"
@@ -78,7 +79,7 @@ const getNotifications = asyncHandler(async (req, res) => {
         })),
     ].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, LIMIT);
 
-    res.json({ success: true, data: items });
+    sendIfChanged(req, res, { data: items });
 });
 
 module.exports = { getNotifications };

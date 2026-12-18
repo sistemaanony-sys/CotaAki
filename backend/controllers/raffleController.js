@@ -39,10 +39,28 @@ const getQuotaCounts = async (raffleIds) => {
     return counts;
 };
 
+// Lista pública: todos os visitantes pedem a mesma contagem a cada 30 s. Ela vale por
+// 3 s e só uma consulta por vez vai ao banco (mil visitantes = a mesma carga de um).
+// O painel e a compra não passam por aqui: contam sempre na hora.
+const COUNTS_CACHE_MS = 3000;
+const countsCache = new Map();
+const getPublicQuotaCounts = (raffleIds) => {
+    const key = raffleIds.map(String).join(',');
+    const hit = countsCache.get(key);
+    if (hit && Date.now() - hit.at < COUNTS_CACHE_MS) return hit.promise;
+    if (countsCache.size >= 200) countsCache.clear();
+    const promise = getQuotaCounts(raffleIds);
+    countsCache.set(key, { at: Date.now(), promise });
+    // Falhou: a próxima visita tenta de novo
+    promise.catch(() => countsCache.delete(key));
+    return promise;
+};
+
 // Formata uma lista de rifas já com as contagens reais de cotas
 // (e, para o admin, os dados completos do vencedor).
 const formatRaffles = async (raffles, req, options = {}) => {
-    const counts = await getQuotaCounts(raffles.map((r) => r._id));
+    const ids = raffles.map((r) => r._id);
+    const counts = await (options.includePrivate ? getQuotaCounts(ids) : getPublicQuotaCounts(ids));
 
     let winners = new Map();
     if (options.includePrivate) {
