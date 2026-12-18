@@ -38,6 +38,11 @@ const orderSchema = mongoose.Schema({
     // dos originais e quantos ficaram faltando (precisa de reembolso manual).
     replacedNumbers: [{ type: String }],
     shortfall: { type: Number, default: 0 },
+    // As cotas que faltaram já foram devolvidas em dinheiro (sai da lista de reembolsos)
+    missingRefundedAt: { type: Date, default: null },
+    // Pedido fechado sem pagamento, confirmado no gateway depois do prazo do PIX:
+    // não precisa mais ser conferido. Vazio = ainda falta a resposta definitiva.
+    gatewayFinalCheckAt: { type: Date, default: null },
 }, {
     timestamps: true,
 });

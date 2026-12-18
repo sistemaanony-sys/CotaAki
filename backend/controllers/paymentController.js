@@ -11,6 +11,7 @@ const { assertCanOrder, isOfferedQuantity, QUANTITY_STEP, MAX_QUOTAS_PER_ORDER }
 const { audit } = require('../utils/audit');
 const { raiseAlert } = require('../utils/securityAlert');
 const { normalizeCpf, isValidCpf } = require('../utils/cpf');
+const { refundAmount } = require('../utils/money');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -229,10 +230,20 @@ const createOrder = asyncHandler(async (req, res) => {
 
     // QR em base64 só é guardado se for razoável (alguns gateways mandam imagens enormes)
     const qr = typeof pix.pixQRCode === 'string' && pix.pixQRCode.length <= 200000 ? pix.pixQRCode : null;
-    await Order.updateOne(
-        { _id: orderId, status: 'pending' },
-        { $set: { transactionId: String(pix.transactionId), pixCopyPaste: String(pix.pixCopyPaste), pixQRCode: qr } }
+    // A transação é gravada mesmo se o pedido já tiver sido fechado: um pagamento que
+    // chegue depois precisa achar o pedido (para entregar ou mandar para reembolso).
+    const saved = await Order.findOneAndUpdate(
+        { _id: orderId },
+        { $set: { transactionId: String(pix.transactionId), pixCopyPaste: String(pix.pixCopyPaste), pixQRCode: qr } },
+        { returnDocument: 'after' }
     );
+    // Fechado enquanto o PIX era gerado (o cliente pediu outro, ou as vendas encerraram):
+    // este código não reserva nenhum número, então não vai para o cliente pagar.
+    if (!saved || saved.status !== 'pending') {
+        if (gateway === 'efi') gatewayService.cancelCharge(String(pix.transactionId)).catch(() => {});
+        res.status(409);
+        throw new Error('Este pedido foi cancelado antes de o PIX ficar pronto (você pediu outro ou as vendas encerraram). Confira em "Meus números" ou tente de novo.');
+    }
     if (typedCpf && buyer.cpf !== cpf) {
         await User.updateOne({ _id: userId }, { $set: { cpf } });
     }
@@ -759,9 +770,41 @@ const checkEfiOrder = async (order, { force = false } = {}) => {
     const key = `efi:${order.transactionId}`;
     const now = Date.now();
     if (!force && now - (lastGatewayCheck.get(key) || 0) < GATEWAY_CHECK_MS.efi) return 'wait';
-    lastGatewayCheck.set(key, now);
+    rememberCheck(key, now);
     const tx = await serviceFor('efi').getTransaction(order.transactionId).catch(() => null);
-    if (!tx || tx.status === 'not_found') return 'sem resposta';
+    if (!tx) {
+        // Efí fora do ar, certificado vencido ou credencial trocada: quem pagar agora
+        // não é confirmado. Três falhas seguidas viram alarme.
+        efiFailStreak += 1;
+        if (efiFailStreak >= EFI_FAILS_ALERT) {
+            raiseAlert('gateway_sem_resposta', {
+                ip: 'gateway',
+                detail: `Efí: ${efiFailStreak} consultas seguidas sem resposta. PIX já pagos ficam aguardando e são confirmados sozinhos quando a Efí voltar a responder. Se demorar, confira o certificado e as credenciais (log do servidor).`,
+            });
+        }
+        return 'sem resposta';
+    }
+    efiFailStreak = 0;
+
+    // Pedido fechado, com o prazo do PIX já vencido há um tempo: o que a Efí responde
+    // agora é definitivo e ele sai da conferência automática (só um pagamento muda isso).
+    if (['expired', 'cancelled'].includes(order.status) && now > order.expiresAt.getTime() + EFI_FINAL_MARGIN_MS
+        && !(EFI_PAID.has(tx.status) && tx.amount + 0.009 >= order.amount)) {
+        await Order.updateOne({ _id: order._id }, { $set: { gatewayFinalCheckAt: new Date() } });
+    }
+    if (tx.status === 'not_found') return 'nao encontrada';
+
+    // Reembolso só das cotas que faltaram (lista de reembolsos): o cliente fica com as
+    // que recebeu. Antes, devolver 3 cotas retirava também as 7 que ele pagou.
+    const missingValue = refundAmount(order);
+    const onlyMissing = order.shortfall > 0 && order.shortfall < order.quantity && tx.refundedAmount <= missingValue + 0.009;
+    if (order.status === 'paid' && tx.refundedAmount > 0 && onlyMissing) {
+        if (tx.refundedAmount + 0.009 >= missingValue && !order.missingRefundedAt) {
+            await Order.updateOne({ _id: order._id }, { $set: { missingRefundedAt: new Date() } });
+            audit('reembolso_parcial', { status: 200, detail: `Efí: pedido ${order._id}: R$ ${tx.refundedAmount.toFixed(2)} devolvido(s) pelas ${order.shortfall} cota(s) que faltaram` });
+        }
+        return 'reembolso parcial';
+    }
 
     // Pix devolvido (estorno pelo app da Efí ou MED): as cotas do pedido são retiradas
     if (order.status === 'paid' && tx.refundedAmount > 0) {
@@ -796,36 +839,69 @@ const checkEfiOrder = async (order, { force = false } = {}) => {
     return 'aguardando';
 };
 
-// Conferência automática (a cada 30 s): PIX da Efí pendentes ou fechados há pouco
-// (cobre o webhook que não chega e quem paga no último segundo). A cada 10 min,
-// confere também os pagos dos últimos 30 dias, para pegar devolução/MED.
+// Conferência automática (a cada 30 s): PIX da Efí pendentes ou fechados que ainda
+// não tiveram a resposta definitiva (cobre o webhook que não chega, quem paga no
+// último segundo e o servidor que ficou horas fora do ar). A cada 10 min, confere
+// também um lote dos pagos dos últimos 30 dias, para pegar devolução/MED.
 const EFI_SWEEP_MS = 30 * 1000;
 const EFI_REFUND_SWEEP_MS = 10 * 60 * 1000;
+const EFI_REFUND_BATCH = 300;
+// Pedido fechado só sai da conferência 10 min depois do prazo do PIX
+const EFI_FINAL_MARGIN_MS = 10 * 60 * 1000;
+const EFI_CLOSED_WINDOW_MS = 30 * 86400000;
+// Falhas seguidas da Efí: vira alarme e a rodada para (não espera 20 s por pedido)
+const EFI_FAILS_ALERT = 3;
 let efiSweepRunning = false;
 let lastRefundSweep = 0;
+let refundCursor = null;
+let efiFailStreak = 0;
 const efiConfigured = () => Boolean(process.env.EFI_CLIENT_ID && process.env.EFI_CLIENT_SECRET && process.env.EFI_PIX_KEY);
 
-const sweepEfiOrders = async () => {
+// Confere os pedidos em sequência; para se a Efí não responder 3 vezes seguidas.
+// Devolve true se a lista inteira foi conferida.
+const checkEfiList = async (orders, options) => {
+    let fails = 0;
+    for (const order of orders) {
+        const result = await checkEfiOrder(order, options).catch((e) => {
+            console.error(`[efi] conferência do pedido ${order._id}: ${e.message}`);
+            return 'erro';
+        });
+        fails = result === 'sem resposta' ? fails + 1 : 0;
+        if (fails >= EFI_FAILS_ALERT) return false;
+    }
+    return true;
+};
+
+const sweepEfiOrders = async ({ refundSweep = false, refundBatch = EFI_REFUND_BATCH } = {}) => {
     if (efiSweepRunning || !efiConfigured()) return;
     efiSweepRunning = true;
     try {
-        // Fechados até 15 min depois do prazo ainda são conferidos (pagou no limite)
-        const graceMs = reservationMs() + 15 * 60 * 1000;
-        const recent = await Order.find({
+        const open = await Order.find({
             gateway: 'efi',
             transactionId: { $type: 'string' },
             $or: [
                 { status: 'pending' },
-                { status: { $in: ['expired', 'cancelled'] }, createdAt: { $gte: new Date(Date.now() - graceMs) } },
+                {
+                    status: { $in: ['expired', 'cancelled'] },
+                    expiresAt: { $gte: new Date(Date.now() - EFI_CLOSED_WINDOW_MS) },
+                    gatewayFinalCheckAt: null,
+                },
             ],
         }).sort({ createdAt: -1 }).limit(200);
-        for (const order of recent) await checkEfiOrder(order).catch((e) => console.error(`[efi] conferência do pedido ${order._id}: ${e.message}`));
+        const answered = await checkEfiList(open);
 
-        if (Date.now() - lastRefundSweep > EFI_REFUND_SWEEP_MS) {
+        if (answered && (refundSweep || Date.now() - lastRefundSweep > EFI_REFUND_SWEEP_MS)) {
             lastRefundSweep = Date.now();
-            const paid = await Order.find({ gateway: 'efi', status: 'paid', paidAt: { $gte: new Date(Date.now() - 30 * 86400000) } })
-                .sort({ paidAt: -1 }).limit(300);
-            for (const order of paid) await checkEfiOrder(order, { force: true }).catch((e) => console.error(`[efi] conferência de devolução ${order._id}: ${e.message}`));
+            // Um lote por vez, dos mais novos para os mais antigos, e recomeça no fim:
+            // todos os pagos são conferidos, não só os 300 mais recentes.
+            const paid = await Order.find({
+                gateway: 'efi', status: 'paid', transactionId: { $type: 'string' },
+                paidAt: { $gte: new Date(Date.now() - 30 * 86400000) },
+                ...(refundCursor ? { _id: { $lt: refundCursor } } : {}),
+            }).sort({ _id: -1 }).limit(refundBatch);
+            if (await checkEfiList(paid, { force: true })) {
+                refundCursor = paid.length === refundBatch ? paid[paid.length - 1]._id : null;
+            }
         }
     } finally {
         efiSweepRunning = false;
@@ -915,6 +991,13 @@ const formatMyOrder = (order) => {
 //    por minuto e pode BLOQUEAR a conta se passar disso.
 const GATEWAY_CHECK_MS = { alphahub: 10000, pushinpay: 65000, efi: 10000 };
 const lastGatewayCheck = new Map();
+// Guarda a hora da consulta (e limpa as antigas, para o mapa não crescer sem fim)
+const rememberCheck = (key, now) => {
+    if (lastGatewayCheck.size > 10000) {
+        for (const [k, t] of lastGatewayCheck) if (now - t > 120000) lastGatewayCheck.delete(k);
+    }
+    lastGatewayCheck.set(key, now);
+};
 
 // { order, check }: check = 'done' | 'wait' (com retryInSec) | 'skipped'
 const reconcileWithGateway = async (order, { force = false } = {}) => {
@@ -927,10 +1010,7 @@ const reconcileWithGateway = async (order, { force = false } = {}) => {
     const interval = GATEWAY_CHECK_MS[gateway] || 10000;
     const last = lastGatewayCheck.get(key) || 0;
     if (now - last < interval) return { order, check: 'wait', retryInSec: Math.ceil((interval - (now - last)) / 1000) };
-    if (lastGatewayCheck.size > 10000) {
-        for (const [k, t] of lastGatewayCheck) if (now - t > 120000) lastGatewayCheck.delete(k);
-    }
-    lastGatewayCheck.set(key, now);
+    rememberCheck(key, now);
 
     const tx = await serviceFor(gateway).getTransaction(order.transactionId).catch(() => null);
     if (!tx) return { order, check: 'done' };
@@ -945,6 +1025,7 @@ const reconcileWithGateway = async (order, { force = false } = {}) => {
         if (isPaid) {
             if (!Number.isFinite(paid) || paid + 0.009 < order.amount) {
                 console.error(`[pagamento] ${gateway} diz pago, mas o valor (${paid}) não cobre o pedido ${order._id} (${order.amount}) — NÃO entregue`);
+                raiseAlert('pagamento_valor_menor', { ip: 'gateway', detail: `Pedido ${order._id} (${gateway}): pago R$ ${paid}, devido R$ ${order.amount}. Cotas NÃO entregues.` });
                 return { order, check: 'done' };
             }
             const result = await deliverOrder(order._id, order.transactionId);
@@ -1008,5 +1089,5 @@ const getMyPendingOrders = asyncHandler(async (req, res) => {
 
 module.exports = {
     createOrder, handleWebhook, handlePushinpayWebhook, handleEfiWebhook, deliverOrder, revokeOrder, getMyOrder, getMyPendingOrders,
-    sweepEfiOrders, startEfiReconciler,
+    sweepEfiOrders, startEfiReconciler, checkEfiOrder,
 };

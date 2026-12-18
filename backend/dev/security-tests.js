@@ -49,7 +49,7 @@ function makeCpf(seed) {
     // PushinPay falsa: cobranças criadas, situação de cada uma, consultas recebidas
     const pp = { cashIns: [], tx: new Map(), getHits: 0, suspended: false, lastAuth: '' };
     // Efí falsa: token, cobranças (txid → situação), remoções e falha forçada
-    const efi = { tokens: 0, basic: '', puts: [], cob: new Map(), patches: [], getHits: 0, fail: false };
+    const efi = { tokens: 0, basic: '', puts: [], cob: new Map(), patches: [], getHits: 0, fail: false, down: false, delayPut: 0 };
     const gateway = http.createServer((rq, rsp) => {
         let b = '';
         rq.on('data', (c) => { b += c; });
@@ -77,13 +77,17 @@ function makeCpf(seed) {
             const efiCob = rq.url.match(/^\/v2\/cob\/([a-zA-Z0-9]+)$/);
             if (efiCob) {
                 const txid = efiCob[1];
+                if (efi.down) { rsp.statusCode = 503; return rsp.end('{}'); }
                 if (rq.method === 'PUT') {
                     if (efi.fail) { rsp.statusCode = 400; return rsp.end(JSON.stringify({ nome: 'chave_invalida', mensagem: 'A chave informada não pertence ao recebedor' })); }
                     if (efi.cob.has(txid)) { rsp.statusCode = 409; return rsp.end(JSON.stringify({ nome: 'txid_duplicado', mensagem: 'Campo txid informado já foi utilizado em outra cobrança' })); }
                     const p = JSON.parse(b || '{}');
                     efi.puts.push({ txid, body: p, auth: rq.headers.authorization });
                     efi.cob.set(txid, { status: 'ATIVA', valor: p.valor.original, pix: [] });
-                    return rsp.end(JSON.stringify({ txid, status: 'ATIVA', valor: p.valor, chave: p.chave, loc: { id: 1 }, pixCopiaECola: `EMV-EFI-${txid}` }));
+                    const answer = JSON.stringify({ txid, status: 'ATIVA', valor: p.valor, chave: p.chave, loc: { id: 1 }, pixCopiaECola: `EMV-EFI-${txid}` });
+                    const wait = efi.delayPut;
+                    efi.delayPut = 0;
+                    return setTimeout(() => rsp.end(answer), wait);
                 }
                 const c = efi.cob.get(txid);
                 if (!c) { rsp.statusCode = 404; return rsp.end(JSON.stringify({ nome: 'cobranca_nao_encontrada' })); }
@@ -362,6 +366,14 @@ function makeCpf(seed) {
         await sleep(200);
         const a = await alertOf('codigo_2fa_errado', { ip });
         ok(a.count >= 3 && a.severity === 'critico', `count ${a.count} gravidade ${a.severity}`);
+        await clearLimits();
+    });
+    await test('3 códigos 2FA errados vindos de IPs DIFERENTES → também vira CRÍTICO', async () => {
+        const ips = [newIp(), newIp(), newIp()];
+        for (const ip of ips) await call('POST', '/api/auth/login', { ip, body: { email: admin.email, password: ADMIN_PW, panel: 'admin', code: await wrongCode() } });
+        ok((await alertOf('codigo_2fa_errado', { ip: ips[0] })).severity === 'alto', 'o 1º deveria ser alto');
+        const third = await alertOf('codigo_2fa_errado', { ip: ips[2] });
+        ok(third.severity === 'critico', `3º ficou ${third.severity}`);
         await clearLimits();
     });
     let panelToken;
@@ -778,6 +790,114 @@ function makeCpf(seed) {
             process.env.ALPHAHUB_API_URL = oldUrl;
         }
     });
+    process.env.PAYMENT_GATEWAY = 'efi';
+    const efOrderFor = async (token, quantity = 10) => {
+        const o = await call('POST', '/api/payment/create-order', { token, body: { raffleId: efRaffleId, quantity } });
+        ok(o.status === 200, `pedido: ${o.status} ${JSON.stringify(o.data)}`);
+        return o.data;
+    };
+    const HOUR = 3600 * 1000;
+    // Como se o pedido tivesse sido feito há 5 h (servidor fora do ar desde então)
+    const ageOrder = (id) => Order.collection.updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { createdAt: new Date(Date.now() - 5 * HOUR), expiresAt: new Date(Date.now() - 4.5 * HOUR) } });
+    const soldOf = (id) => Quota.countDocuments({ raffleId: efRaffleId, status: 'sold', orderId: id });
+    const efD = await ppCustomer(14, 'Davi Queda');
+    const efE = await ppCustomer(15, 'Eva Queda');
+    const efF = await ppCustomer(16, 'Fabio Duplo');
+    const efG = await ppCustomer(17, 'Gisele Parcial');
+    let efWinner;
+    await test('Servidor fora do ar por HORAS: quem pagou nesse tempo recebe quando ele volta; quem não pagou sai da conferência', async () => {
+        const paid = await efOrderFor(efD);
+        const unpaid = await efOrderFor(efE);
+        pay(paid.transactionId, '10.00');
+        await ageOrder(paid.orderId); await ageOrder(unpaid.orderId);
+        await expireReservations();
+        await sleep(200);
+        await sweepEfiOrders();
+        const doc = await Order.findById(paid.orderId);
+        ok(doc.status === 'paid' && (await soldOf(paid.orderId)) === 10, `PIX pago durante a queda ficou "${doc.status}" e ninguém foi avisado`);
+        const other = await Order.findById(unpaid.orderId);
+        ok(other.status === 'expired' && other.gatewayFinalCheckAt, `não pago: ${other.status} / conferência final ${other.gatewayFinalCheckAt}`);
+        await sleep(50);
+        const finals = await Order.countDocuments({ gateway: 'efi', status: 'expired', gatewayFinalCheckAt: null, expiresAt: { $lt: new Date(Date.now() - HOUR) } });
+        ok(finals === 0, `${finals} pedido(s) antigo(s) sem resposta final`);
+    });
+    await test('Ao voltar de uma queda, conferir ANTES de expirar entrega os mesmos números que o cliente viu', async () => {
+        const o = await efOrderFor(efE);
+        pay(o.transactionId, '10.00');
+        await ageOrder(o.orderId);
+        await sweepEfiOrders();
+        await expireReservations();
+        const doc = await Order.findById(o.orderId);
+        const numbers = (await Quota.find({ orderId: o.orderId, status: 'sold' })).map((q) => q.number).sort();
+        ok(doc.status === 'paid' && !doc.replacedNumbers.length && numbers.join() === o.reservedQuotaNumbers.join(), `${doc.status} ${numbers.join()} x ${o.reservedQuotaNumbers.join()}`);
+        efWinner = { ...o, numbers };
+    });
+    await test('Dois pedidos quase juntos (duas abas): o PIX cancelado não vai para o cliente; se for pago mesmo assim, não some', async () => {
+        efi.delayPut = 900;
+        const first = call('POST', '/api/payment/create-order', { token: efF, body: { raffleId: efRaffleId, quantity: 10 } });
+        await sleep(350);
+        const second = await efOrderFor(efF);
+        const a = await first;
+        ok(a.status === 409 && !a.data.pixCopyPaste, `cliente recebeu um PIX de pedido cancelado: ${a.status} ${JSON.stringify(a.data).slice(0, 160)}`);
+        const me = await User.findOne({ email: 'pp16@exemplo.com' });
+        const orders = await Order.find({ userId: me._id }).sort({ createdAt: 1 });
+        ok(orders.length === 2 && orders[0].status === 'cancelled' && orders[0].transactionId && String(orders[1]._id) === second.orderId, orders.map((x) => `${x.status}/${x.transactionId}`).join(' '));
+        await sleep(200);
+        ok(efi.patches.includes(orders[0].transactionId), 'o QR do pedido cancelado continuou valendo na Efí');
+        pay(orders[0].transactionId, '10.00');
+        await sweepEfiOrders();
+        ok((await Order.findById(orders[0]._id)).status === 'paid' && (await soldOf(orders[0]._id)) === 10, 'pagamento do primeiro PIX se perdeu');
+    });
+    await test('Efí: devolver só as cotas que FALTARAM não retira as que o cliente pagou; a lista de reembolsos se resolve sozinha', async () => {
+        const o = await efOrderFor(efG);
+        pay(o.transactionId, '10.00');
+        await efiHook(`?hmac=${efiToken}`, { pix: [{ txid: o.transactionId }] });
+        // Como se 3 números já tivessem sido vendidos para outra pessoa
+        const three = (await Quota.find({ orderId: o.orderId }).limit(3)).map((q) => q._id);
+        await Quota.updateMany({ _id: { $in: three } }, { $set: { status: 'available' }, $unset: { ownerId: 1, orderId: 1 } });
+        await Order.updateOne({ _id: o.orderId }, { $set: { shortfall: 3 } });
+        const listed = async () => (await call('GET', '/api/admin/refunds', { token: panelToken })).data.data.some((r) => String(r.id) === o.orderId);
+        ok(await listed(), 'devia estar na lista de reembolsos');
+        const c = efi.cob.get(o.transactionId);
+        c.pix[0].devolucoes = [{ id: 'D2', valor: '3.00', status: 'DEVOLVIDO' }];
+        await efiHook(`?hmac=${efiToken}`, { pix: [{ txid: o.transactionId }] });
+        const doc = await Order.findById(o.orderId);
+        ok(doc.status === 'paid' && (await soldOf(o.orderId)) === 7, `reembolso de 3 cotas deixou o pedido "${doc.status}" com ${await soldOf(o.orderId)} cota(s)`);
+        ok(!(await listed()), 'continuou na lista de reembolsos depois de devolvido');
+        // Já a devolução do valor inteiro (MED) retira tudo
+        c.pix[0].devolucoes.push({ id: 'D3', valor: '7.00', status: 'DEVOLVIDO' });
+        await sweepEfiOrders({ refundSweep: true });
+        ok((await Order.findById(o.orderId)).status === 'refunded' && (await soldOf(o.orderId)) === 0, 'devolução total não retirou as cotas');
+    });
+    await test('Efí: a vigia de estornos passa por TODOS os pagos, em lotes (não só os mais recentes)', async () => {
+        const paid = await Order.find({ gateway: 'efi', status: 'paid' }).sort({ _id: 1 });
+        ok(paid.length >= 3, `poucos pagos para o teste: ${paid.length}`);
+        const oldest = paid[0];
+        efi.cob.get(oldest.transactionId).pix[0].devolucoes = [{ id: 'D4', valor: '10.00', status: 'DEVOLVIDO' }];
+        for (let i = 0; i < paid.length + 1; i += 1) await sweepEfiOrders({ refundSweep: true, refundBatch: 1 });
+        ok((await Order.findById(oldest._id)).status === 'refunded', 'estorno do pedido mais antigo não foi visto');
+    });
+    await test('Efí sem responder à conferência → alarme ao admin; quando volta, o PIX pago é entregue', async () => {
+        const o = await efOrderFor(efG);
+        pay(o.transactionId, '10.00');
+        efi.down = true;
+        try {
+            for (let i = 0; i < 3; i += 1) await efiHook(`?hmac=${efiToken}`, { pix: [{ txid: o.transactionId }] });
+            const a = await alertOf('gateway_sem_resposta');
+            ok(a.severity === 'alto' && (await Order.findById(o.orderId)).status === 'pending', `${a.severity}`);
+        } finally {
+            efi.down = false;
+        }
+        await efiHook(`?hmac=${efiToken}`, { pix: [{ txid: o.transactionId }] });
+        ok((await Order.findById(o.orderId)).status === 'paid', 'não entregou quando a Efí voltou');
+    });
+    await test('Sorteio: número cujo Pix foi DEVOLVIDO não pode ser lançado como ganhador (confere na Efí na hora)', async () => {
+        await call('PATCH', `/api/raffles/${efRaffleId}/toggle`, { token: panelToken });
+        efi.cob.get(efWinner.transactionId).pix[0].devolucoes = [{ id: 'D5', valor: '10.00', status: 'DEVOLVIDO' }];
+        const draw = await call('POST', `/api/admin/raffle/${efRaffleId}/draw`, { token: panelToken, body: { winningNumber: efWinner.numbers[0], drawReference: 'Loteria Federal, concurso 6125' } });
+        ok(draw.status === 409 && /DEVOLVIDO/.test(draw.data.message), `${draw.status} ${JSON.stringify(draw.data)}`);
+        ok((await Raffle.findById(efRaffleId)).status !== 'completed', 'rifa foi encerrada com ganhador que pegou o dinheiro de volta');
+    });
     process.env.PAYMENT_GATEWAY = '';
     await Quota.deleteMany({ raffleId: efRaffleId });
     await Raffle.deleteOne({ _id: efRaffleId });
@@ -954,6 +1074,32 @@ function makeCpf(seed) {
         ok(real.data.viewerIp === '203.0.113.9', `viu ${real.data.viewerIp}`);
         const spoof = await call('GET', '/api/admin/security/alerts', { token: panelToken, ip: '6.6.6.6, 10.0.0.1, 203.0.113.9, 10.24.43.27' });
         ok(spoof.data.viewerIp === '203.0.113.9', `falsificação passou: ${spoof.data.viewerIp}`);
+    });
+    await test('IP real atrás da Cloudflare + Render (caminho de produção), sem dar para falsificar', async () => {
+        const seen = async (ip) => (await call('GET', '/api/admin/security/alerts', { token: panelToken, ip })).data.viewerIp;
+        const cases = {
+            '203.0.113.9, 172.71.151.221, 10.28.153.94': '203.0.113.9',
+            '2804:14c:1:2:3:4:5:6, 104.22.17.17, 10.31.49.132': '2804:14c:1:2:3:4:5:6',
+            '203.0.113.9, 2606:4700::6810:1, 10.31.49.132': '203.0.113.9',
+            '6.6.6.6, 203.0.113.9, 172.71.151.221, 10.28.153.94': '203.0.113.9',
+            '6.6.6.6, 172.71.151.1, 203.0.113.9, 172.71.151.221, 10.28.153.94': '203.0.113.9',
+            '6.6.6.6, 172.71.0.5, 172.71.151.221, 10.28.153.94': '172.71.0.5',
+            'qualquer-coisa, 172.71.151.221, 10.28.153.94': '172.71.151.221',
+        };
+        for (const [chain, expected] of Object.entries(cases)) ok(await seen(chain) === expected, `"${chain}" → ${await seen(chain)} (esperado ${expected})`);
+    });
+    await test('IPv6: trocar de endereço dentro da mesma rede não zera o limite de tentativas', async () => {
+        let last;
+        for (let i = 1; i <= 9; i += 1) last = await call('POST', '/api/auth/login', { ip: `2804:14c:aa:bb::${i}, 172.71.151.221, 10.28.1.1`, body: { email: 'ipv6@exemplo.com', password: `chute${i}` } });
+        ok(last.status === 429, `9ª tentativa: ${last.status}`);
+        const other = await call('POST', '/api/auth/login', { ip: '2804:14c:aa:cc::1, 172.71.151.221, 10.28.1.1', body: { email: 'ipv6@exemplo.com', password: 'chute' } });
+        ok(other.status === 401, `outra rede foi bloqueada junto: ${other.status}`);
+    });
+    await test('Log: conferência de saúde ok não aparece; o resto continua aparecendo', async () => {
+        const lines = []; const original = console.log;
+        console.log = (...args) => { lines.push(args.join(' ')); };
+        try { await call('GET', '/api/health'); await call('GET', '/api/settings'); await sleep(50); } finally { console.log = original; }
+        ok(!lines.some((l) => l.includes('/api/health')) && lines.some((l) => l.includes('/api/settings')), lines.join(' | '));
     });
     await sleep(600);
     await test('"Marcar todos como vistos" zera os não vistos (histórico continua)', async () => {

@@ -7,6 +7,7 @@ const QuotaSwap = require('../models/QuotaSwap');
 const SupportTicket = require('../models/SupportTicket');
 const Order = require('../models/Order');
 const { deleteImage } = require('../middleware/uploadMiddleware');
+const { checkEfiOrder } = require('./paymentController');
 const { formatRaffle } = require('./raffleController');
 const { closeOrder } = require('../services/reservationService');
 const { audit } = require('../utils/audit');
@@ -418,6 +419,18 @@ const confirmDraw = asyncHandler(async (req, res) => {
     if (reference.length < 5 || reference.length > 200 || /[<>]/.test(reference)) {
         res.status(400);
         throw new Error('Informe a origem do resultado (5 a 200 caracteres), ex.: "Loteria Federal, concurso 5912, 29/11/2026". Ela fica pública para conferência.');
+    }
+
+    // O resultado não volta atrás: antes de gravar, pergunta à Efí se o Pix deste número
+    // foi devolvido (estorno/MED). Se foi, as cotas são retiradas e ele não pode ganhar.
+    const drawn = await Quota.findOne({ raffleId: raffle._id, number, status: 'sold' }).select('orderId');
+    const drawnOrder = drawn && drawn.orderId ? await Order.findOne({ _id: drawn.orderId, gateway: 'efi', status: 'paid', transactionId: { $type: 'string' } }) : null;
+    if (drawnOrder) {
+        const check = await checkEfiOrder(drawnOrder, { force: true }).catch(() => 'erro');
+        if (check === 'estornado') {
+            res.status(409);
+            throw new Error(`O Pix que pagou o número ${number} foi DEVOLVIDO ao cliente: ele não está mais pago e não pode ser o vencedor. Veja o alarme em Segurança.`);
+        }
     }
 
     let winner;

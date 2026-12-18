@@ -22,7 +22,7 @@ const getNotifications = asyncHandler(async (req, res) => {
         // Vendas pagas (as que ficaram com cotas faltando também viram "reembolso")
         Order.find({ status: 'paid', paidAt: { $gte: since } })
             .sort({ paidAt: -1 }).limit(LIMIT)
-            .select('userId raffleId quantity amount unitPrice paidAt shortfall')
+            .select('userId raffleId quantity amount unitPrice paidAt shortfall missingRefundedAt')
             .populate('userId', 'name').populate('raffleId', 'title').lean(),
         Order.find({ status: 'refunded', refundedAt: { $gte: since } })
             .sort({ refundedAt: -1 }).limit(LIMIT)
@@ -52,7 +52,7 @@ const getNotifications = asyncHandler(async (req, res) => {
             title: `Venda: ${brl(o.amount)}`,
             text: `${firstName(o.userId && o.userId.name)} comprou ${o.quantity - (o.shortfall || 0)} cota(s) · ${raffleTitle(o)}`,
         })),
-        ...paid.filter((o) => o.shortfall > 0).map((o) => ({
+        ...paid.filter((o) => o.shortfall > 0 && !o.missingRefundedAt).map((o) => ({
             id: `reembolso-${o._id}`,
             type: 'reembolso',
             page: 'reembolsos',

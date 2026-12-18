@@ -7,6 +7,7 @@ const mongoose = require('mongoose');
 const RateLimit = require('../models/RateLimit');
 const { maskEmail } = require('../utils/mask');
 const { raiseAlert } = require('../utils/securityAlert');
+const { limitKey } = require('./clientIp');
 
 const isProduction = () => process.env.NODE_ENV === 'production';
 
@@ -140,7 +141,7 @@ const clear = async (id) => {
 const rateLimit = ({ name, windowMs, max, key, message, persistent = true }) => async (req, res, next) => {
     try {
         const extra = key ? key(req) : '';
-        const id = `${name}|${req.ip}|${extra}`;
+        const id = `${name}|${limitKey(req.ip)}|${extra}`;
         const bucket = persistent ? await hit(id, windowMs) : memoryHit(id, windowMs);
 
         if (bucket.count > max) {

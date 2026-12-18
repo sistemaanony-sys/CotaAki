@@ -18,6 +18,7 @@ const supportRoutes = require('./routes/supportRoutes');
 const { getSiteSettings } = require('./controllers/settingsController');
 const { securityHeaders, adminCsp, limits } = require('./middleware/security');
 const { trap, watchOrigin, inspectRequest } = require('./middleware/intrusion');
+const { useClientIp } = require('./middleware/clientIp');
 const { startReservationJanitor } = require('./services/reservationService');
 const { audit } = require('./utils/audit');
 
@@ -76,6 +77,14 @@ if (process.env.ALPHAHUB_SECRET_KEY && /^pk_/i.test(process.env.ALPHAHUB_SECRET_
     }
     console.warn(`⚠️  ${msg}`);
 }
+if (isProduction && process.env.EFI_API_URL && !/^https:\/\//i.test(process.env.EFI_API_URL)) {
+    console.error('❌ FATAL: EFI_API_URL precisa começar com https:// (as credenciais do gateway iriam sem criptografia)');
+    process.exit(1);
+}
+// Só aviso: na Efí o webhook não é prova de pagamento (o sistema sempre consulta a Efí)
+if (process.env.EFI_WEBHOOK_TOKEN && process.env.EFI_WEBHOOK_TOKEN.length < 24) {
+    console.warn('⚠️  EFI_WEBHOOK_TOKEN tem menos de 24 caracteres: troque por um segredo maior');
+}
 // PushinPay: mesmas proteções. O webhook dela não tem assinatura: sem o segredo
 // PUSHINPAY_WEBHOOK_TOKEN os pagamentos seriam cobrados e nunca confirmados.
 if (isProduction && process.env.PUSHINPAY_API_URL && !/^https:\/\//i.test(process.env.PUSHINPAY_API_URL)) {
@@ -119,18 +128,12 @@ if (isProduction && process.env.PUSHINPAY_API_URL && !/^https:\/\//i.test(proces
 }
 const app = express();
 
-// IP real do visitante atrás do proxy do Render (necessário também para
-// req.protocol === 'https' e para montar URLs públicas corretas).
-// O Render passa cada acesso por VÁRIAS máquinas internas (10.x...): confiar só
-// em 1 salto fazia todo visitante aparecer com o IP de uma delas — alarmes com
-// IP errado e limites por IP valendo para o site inteiro (ex.: 10 cadastros/hora
-// no total). Agora: endereços de rede interna são sempre "proxy" e o IP do
-// visitante é o primeiro endereço PÚBLICO da cadeia (de trás para frente).
-// Não dá para falsificar: o Render acrescenta o IP real depois do que o visitante mandar.
-// TRUST_PROXY (número) ainda soma saltos confiáveis extras, se um dia houver um proxy público na frente.
-const PRIVATE_IP = /^(?:::ffff:)?(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|^(?:::1|f[cd][0-9a-f]{2}:|fe80:)/i;
-const extraHops = /^\d+$/.test(process.env.TRUST_PROXY || '') ? Number(process.env.TRUST_PROXY) : 1;
-app.set('trust proxy', (addr, hop) => hop < extraHops || PRIVATE_IP.test(addr));
+// O servidor fica atrás do proxy do Render: confia no salto mais próximo para
+// req.protocol === 'https'. O IP do visitante (req.ip) é lido da cadeia inteira,
+// pulando as máquinas internas do Render e a Cloudflare: ver middleware/clientIp.js.
+const trustedHops = /^\d+$/.test(process.env.TRUST_PROXY || '') ? Number(process.env.TRUST_PROXY) : 1;
+app.set('trust proxy', trustedHops);
+useClientIp(app, trustedHops);
 // Query string "simples": ?a[b]=1 não vira objeto (bloqueia injeção de operadores via URL)
 app.set('query parser', 'simple');
 app.disable('x-powered-by');
@@ -213,6 +216,9 @@ app.use(express.urlencoded({ limit: '100kb', extended: false }));
 app.use((req, res, next) => {
     const start = Date.now();
     res.on('finish', () => {
+        // O Render confere a saúde a cada 5 s: só a resposta com PROBLEMA vai para o log
+        // (senão são ~17 mil linhas por dia escondendo o que importa)
+        if (res.statusCode === 200 && req.originalUrl.split('?')[0] === '/api/health') return;
         console.log(`${req.method} ${req.originalUrl.split('?')[0]} ${res.statusCode} ${Date.now() - start}ms`);
     });
     next();
@@ -339,9 +345,14 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 
 if (require.main === module) {
     connectDB().then(() => {
-        startReservationJanitor();
         // Efí: confere sozinho os PIX pendentes e as devoluções (não depende do webhook)
-        require('./controllers/paymentController').startEfiReconciler();
+        const { startEfiReconciler, sweepEfiOrders } = require('./controllers/paymentController');
+        startEfiReconciler();
+        // Voltando de uma queda: primeiro confere quem pagou enquanto o servidor estava
+        // fora (recebe os MESMOS números), só depois expira os pedidos vencidos.
+        Promise.race([sweepEfiOrders(), new Promise((resolve) => { setTimeout(resolve, 60 * 1000); })])
+            .catch((error) => console.error('[efi] conferência ao iniciar:', error.message))
+            .finally(startReservationJanitor);
         server = app.listen(PORT, () => {
             console.log(`✅ Servidor rodando na porta ${PORT} (${process.env.NODE_ENV || 'development'})`);
         });

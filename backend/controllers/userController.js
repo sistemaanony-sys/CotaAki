@@ -80,6 +80,10 @@ const checkTotp = async (user, code) => {
 // Erro com dados extras para a tela ({ needs2fa: true } mostra o campo do código)
 const httpError = (status, message, extra) => Object.assign(new Error(message), { status, ...(extra ? { extra } : {}) });
 
+// 3 códigos errados na MESMA CONTA = crítico, mesmo vindo de IPs diferentes
+// (contar só por IP deixava quem troca de rede a cada tentativa abaixo do alarme)
+const severity2fa = (failures, type = 'codigo_2fa_errado') => (type === 'codigo_2fa_errado' && failures >= 3 ? 'critico' : undefined);
+
 // Conta de ADMIN: ações sensíveis (trocar senha ou e-mail, recuperar a conta)
 // exigem também o código do aplicativo autenticador. Sem o código, a resposta
 // pede o código; código errado conta no limite do 2FA e dispara o alarme.
@@ -94,9 +98,9 @@ const requireAdminTotp = async (user, rawCode, req, { context, alertType = 'codi
     const blocked = await twoFactorLock.remaining(user.email);
     if (blocked) throw httpError(429, `Muitos códigos errados. Tente novamente em ${waitText(blocked)}.`, { needs2fa: true });
     if (!(await checkTotp(user, code))) {
-        await twoFactorLock.fail(user.email);
+        const failures = await twoFactorLock.fail(user.email);
         audit('2fa_codigo_errado', { user, req, status: 400, detail: context });
-        raiseAlert(alertType, { req, user, detail: `Código do autenticador errado (${context}).` });
+        raiseAlert(alertType, { req, user, severity: severity2fa(failures, alertType), detail: `Código do autenticador errado (${context}).` });
         throw httpError(400, 'Código do autenticador inválido ou já usado. Aguarde o próximo código e tente de novo.', { needs2fa: true });
     }
 };
@@ -179,9 +183,9 @@ const authUser = asyncHandler(async (req, res) => {
         if (has2fa && ok && code && !(await twoFactorLock.remaining(email))) {
             codeVerified = await checkTotp(user, code);
             if (!codeVerified) {
-                await twoFactorLock.fail(email);
+                const failures2fa = await twoFactorLock.fail(email);
                 audit('login_falhou', { user, req, status: 429, detail: 'código 2FA inválido durante bloqueio' });
-                raiseAlert('codigo_2fa_errado', { req, user, detail: 'Login com a conta bloqueada: senha certa e código do autenticador errado.' });
+                raiseAlert('codigo_2fa_errado', { req, user, severity: severity2fa(failures2fa), detail: 'Login com a conta bloqueada: senha certa e código do autenticador errado.' });
             }
         }
         if (!codeVerified) {
@@ -238,7 +242,7 @@ const authUser = asyncHandler(async (req, res) => {
             await accountLock.fail(email);
             const failures2fa = await twoFactorLock.fail(email);
             audit('login_falhou', { user, req, status: 401, detail: 'código 2FA inválido' });
-            raiseAlert('codigo_2fa_errado', { req, user, detail: `Senha certa + código do autenticador errado (${failures2fa}ª vez em 30 min). Quem está tentando já TEM a senha.` });
+            raiseAlert('codigo_2fa_errado', { req, user, severity: severity2fa(failures2fa), detail: `Senha certa + código do autenticador errado (${failures2fa}ª vez em 30 min). Quem está tentando já TEM a senha.` });
             return res.status(401).json({ success: false, needs2fa: true, message: 'Código inválido ou já usado. Aguarde o próximo código e tente de novo.' });
         }
     }
