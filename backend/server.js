@@ -85,8 +85,8 @@ if (isProduction && process.env.PUSHINPAY_API_URL && !/^https:\/\//i.test(proces
 {
     const { activeGateway } = require('./services/paymentGateway');
     const chosen = String(process.env.PAYMENT_GATEWAY || '').trim().toLowerCase();
-    if (chosen && !['alphahub', 'pushinpay'].includes(chosen)) {
-        const msg = `PAYMENT_GATEWAY="${process.env.PAYMENT_GATEWAY}" não existe (use pushinpay ou alphahub)`;
+    if (chosen && !['alphahub', 'pushinpay', 'efi'].includes(chosen)) {
+        const msg = `PAYMENT_GATEWAY="${process.env.PAYMENT_GATEWAY}" não existe (use efi, pushinpay ou alphahub)`;
         if (isProduction) {
             console.error(`❌ FATAL: ${msg}`);
             process.exit(1);
@@ -100,6 +100,20 @@ if (isProduction && process.env.PUSHINPAY_API_URL && !/^https:\/\//i.test(proces
             process.exit(1);
         }
         if (missing.length) console.warn(`⚠️  Gateway PushinPay sem ${missing.join(' e ')}`);
+    }
+    // Efí: sem credenciais, chave Pix ou certificado nenhum PIX é gerado
+    if (activeGateway() === 'efi') {
+        const missing = ['EFI_CLIENT_ID', 'EFI_CLIENT_SECRET', 'EFI_PIX_KEY'].filter((name) => !process.env[name]);
+        if (!process.env.EFI_CERT_PATH && !process.env.EFI_CERT_BASE64) missing.push('EFI_CERT_PATH (certificado)');
+        if (process.env.EFI_CERT_PATH && !require('fs').existsSync(process.env.EFI_CERT_PATH)) missing.push(`certificado em ${process.env.EFI_CERT_PATH} (arquivo não existe)`);
+        if (missing.length && isProduction) {
+            console.error(`❌ FATAL: PAYMENT_GATEWAY=efi sem ${missing.join(', ')}: nenhum PIX seria gerado`);
+            process.exit(1);
+        }
+        if (missing.length) console.warn(`⚠️  Gateway Efí sem ${missing.join(', ')}`);
+        if (isProduction && String(process.env.EFI_SANDBOX).toLowerCase() === 'true') {
+            console.warn('⚠️  EFI_SANDBOX=true em produção: os PIX são de TESTE (homologação), ninguém paga de verdade');
+        }
     }
     console.log(`💳 Gateway PIX dos pedidos novos: ${activeGateway()}`);
 }
@@ -326,6 +340,8 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 if (require.main === module) {
     connectDB().then(() => {
         startReservationJanitor();
+        // Efí: confere sozinho os PIX pendentes e as devoluções (não depende do webhook)
+        require('./controllers/paymentController').startEfiReconciler();
         server = app.listen(PORT, () => {
             console.log(`✅ Servidor rodando na porta ${PORT} (${process.env.NODE_ENV || 'development'})`);
         });

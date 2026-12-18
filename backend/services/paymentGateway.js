@@ -1,5 +1,5 @@
 // Qual gateway PIX gera os pedidos NOVOS.
-//  - PAYMENT_GATEWAY=pushinpay | alphahub (variável no Render).
+//  - PAYMENT_GATEWAY=efi | pushinpay | alphahub (variável no Render).
 //  - Sem PAYMENT_GATEWAY: AlphaHub, a não ser que só a PushinPay esteja configurada.
 // Cada pedido grava o gateway em que foi gerado (Order.gateway). Pedidos antigos
 // (sem o campo) são da AlphaHub: continuam sendo confirmados, consultados e
@@ -7,8 +7,9 @@
 // as variáveis da AlphaHub devem ficar no Render por alguns dias.
 const alphahubService = require('./alphahubService');
 const pushinpayService = require('./pushinpayService');
+const efiService = require('./efiService');
 
-const SERVICES = { alphahub: alphahubService, pushinpay: pushinpayService };
+const SERVICES = { alphahub: alphahubService, pushinpay: pushinpayService, efi: efiService };
 
 const activeGateway = () => {
     const chosen = String(process.env.PAYMENT_GATEWAY || '').trim().toLowerCase();

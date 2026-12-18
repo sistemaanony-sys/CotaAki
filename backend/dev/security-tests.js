@@ -48,6 +48,8 @@ function makeCpf(seed) {
     let txN = 0;
     // PushinPay falsa: cobranças criadas, situação de cada uma, consultas recebidas
     const pp = { cashIns: [], tx: new Map(), getHits: 0, suspended: false, lastAuth: '' };
+    // Efí falsa: token, cobranças (txid → situação), remoções e falha forçada
+    const efi = { tokens: 0, basic: '', puts: [], cob: new Map(), patches: [], getHits: 0, fail: false };
     const gateway = http.createServer((rq, rsp) => {
         let b = '';
         rq.on('data', (c) => { b += c; });
@@ -65,6 +67,33 @@ function makeCpf(seed) {
                 pp.cashIns.push(p);
                 pp.tx.set(id, { status: 'created', value: p.value });
                 return rsp.end(JSON.stringify({ id, qr_code: `EMV-PP-${txN}`, status: 'created', value: p.value, qr_code_base64: 'data:image/png;base64,iVBORw0KGgo=', webhook_url: p.webhook_url || null }));
+            }
+            // ----- Efí -----
+            if (rq.method === 'POST' && rq.url === '/oauth/token') {
+                efi.tokens += 1;
+                efi.basic = rq.headers.authorization || '';
+                return rsp.end(JSON.stringify({ access_token: `tok-${efi.tokens}`, token_type: 'Bearer', expires_in: 3600, scope: 'cob.read cob.write pix.read webhook.read webhook.write' }));
+            }
+            const efiCob = rq.url.match(/^\/v2\/cob\/([a-zA-Z0-9]+)$/);
+            if (efiCob) {
+                const txid = efiCob[1];
+                if (rq.method === 'PUT') {
+                    if (efi.fail) { rsp.statusCode = 400; return rsp.end(JSON.stringify({ nome: 'chave_invalida', mensagem: 'A chave informada não pertence ao recebedor' })); }
+                    if (efi.cob.has(txid)) { rsp.statusCode = 409; return rsp.end(JSON.stringify({ nome: 'txid_duplicado', mensagem: 'Campo txid informado já foi utilizado em outra cobrança' })); }
+                    const p = JSON.parse(b || '{}');
+                    efi.puts.push({ txid, body: p, auth: rq.headers.authorization });
+                    efi.cob.set(txid, { status: 'ATIVA', valor: p.valor.original, pix: [] });
+                    return rsp.end(JSON.stringify({ txid, status: 'ATIVA', valor: p.valor, chave: p.chave, loc: { id: 1 }, pixCopiaECola: `EMV-EFI-${txid}` }));
+                }
+                const c = efi.cob.get(txid);
+                if (!c) { rsp.statusCode = 404; return rsp.end(JSON.stringify({ nome: 'cobranca_nao_encontrada' })); }
+                if (rq.method === 'GET') { efi.getHits += 1; return rsp.end(JSON.stringify({ txid, status: c.status, valor: { original: c.valor }, pix: c.pix })); }
+                if (rq.method === 'PATCH') {
+                    efi.patches.push(txid);
+                    if (c.status === 'CONCLUIDA') { rsp.statusCode = 400; return rsp.end(JSON.stringify({ nome: 'cobranca_nao_pode_ser_alterada' })); }
+                    c.status = JSON.parse(b || '{}').status || c.status;
+                    return rsp.end(JSON.stringify({ txid, status: c.status }));
+                }
             }
             const ppGet = rq.method === 'GET' && rq.url.match(/^\/api\/transactions\/(.+)$/);
             if (ppGet) {
@@ -99,6 +128,11 @@ function makeCpf(seed) {
         PUSHINPAY_API_URL: `http://127.0.0.1:${gateway.address().port}/api`,
         PUSHINPAY_WEBHOOK_TOKEN: crypto.randomBytes(24).toString('hex'),
         PAYMENT_GATEWAY: '',
+        // Efí configurada (sem certificado: o servidor falso é http local)
+        EFI_CLIENT_ID: 'Client_Id_teste', EFI_CLIENT_SECRET: 'Client_Secret_teste',
+        EFI_PIX_KEY: '2c3c7441-b91e-4982-3c25-6105581e18ae',
+        EFI_API_URL: `http://127.0.0.1:${gateway.address().port}`,
+        EFI_WEBHOOK_TOKEN: crypto.randomBytes(24).toString('hex'),
         REQUIRE_ADMIN_2FA: 'true',
         SMTP_HOST: '', SMTP_USER: '', SMTP_PASS: '',
         TURNSTILE_SECRET_KEY: '',
@@ -624,6 +658,129 @@ function makeCpf(seed) {
     process.env.PAYMENT_GATEWAY = '';
     await Quota.deleteMany({ raffleId: ppRaffleId });
     await Raffle.deleteOne({ _id: ppRaffleId });
+
+    console.log('\n== 8c. Pagamento Efí (gateway novo) ==');
+    await clearLimits();
+    panelToken = await panelLogin(adminPw);
+    const efiToken = process.env.EFI_WEBHOOK_TOKEN;
+    const efiHook = (query, body, ip) => call('POST', `/api/payment/webhook/efi/pix${query}`, { body, ip });
+    const efFd = new FormData();
+    efFd.append('title', 'Rifa Efí'); efFd.append('pricePerQuota', '1'); efFd.append('totalQuotas', '100');
+    efFd.append('federalContest', '6125'); efFd.append('drawDate', new Date(Date.now() + 86400000).toISOString());
+    const efRaffleId = (await (await fetch(`${BASE}/api/admin/create-raffle`, { method: 'POST', headers: { Authorization: `Bearer ${panelToken}`, 'X-Forwarded-For': newIp() }, body: efFd })).json()).data.id;
+    await call('PATCH', `/api/raffles/${efRaffleId}/toggle`, { token: panelToken });
+    const efA = await ppCustomer(11, 'Elisa Efi');
+    const efB = await ppCustomer(12, 'Enzo Efi');
+    const efC = await ppCustomer(13, 'Erica Efi');
+    const { sweepEfiOrders } = need('controllers/paymentController');
+    const { expireReservations } = need('services/reservationService');
+    const pay = (txid, valor, extra = {}) => { const c = efi.cob.get(txid); c.status = 'CONCLUIDA'; c.pix = [{ endToEndId: `E${txid}`, txid, valor, horario: new Date().toISOString(), ...extra }]; };
+    process.env.PAYMENT_GATEWAY = 'efi';
+    let efOrder;
+    let efFirst;
+
+    await test('Efí: PIX com txid do pedido, valor em reais, prazo = reserva, certificado/token; sem aviso de terceiros', async () => {
+        const o = await call('POST', '/api/payment/create-order', { token: efA, body: { raffleId: efRaffleId, quantity: 10 } });
+        ok(o.status === 200, `${o.status} ${JSON.stringify(o.data)}`);
+        efFirst = o.data;
+        const put = efi.puts[efi.puts.length - 1];
+        ok(put.txid === `cotaaki${o.data.orderId}` && /^[a-zA-Z0-9]{26,35}$/.test(put.txid), `txid ${put.txid}`);
+        ok(put.body.valor.original === '10.00' && put.body.chave === process.env.EFI_PIX_KEY, JSON.stringify(put.body));
+        ok(put.body.calendario.expiracao > 60 && put.body.calendario.expiracao <= 30 * 60, `expiração ${put.body.calendario.expiracao}`);
+        ok(put.auth === 'Bearer tok-1' && efi.basic === `Basic ${Buffer.from('Client_Id_teste:Client_Secret_teste').toString('base64')}`, `auth ${put.auth} / ${efi.basic}`);
+        ok(o.data.pixCopyPaste === `EMV-EFI-${put.txid}` && !o.data.processorNotice, JSON.stringify(o.data));
+        ok((await Order.findById(o.data.orderId)).gateway === 'efi', 'gateway do pedido');
+    });
+    await test('Efí: cliente pede de novo → pedido anterior cancelado e o QR antigo REMOVIDO na Efí (ninguém paga PIX velho)', async () => {
+        const o = await call('POST', '/api/payment/create-order', { token: efA, body: { raffleId: efRaffleId, quantity: 10 } });
+        ok(o.status === 200, `${o.status} ${JSON.stringify(o.data)}`);
+        efOrder = o.data;
+        await sleep(300);
+        ok((await Order.findById(efFirst.orderId)).status === 'cancelled', 'anterior não foi cancelado');
+        ok(efi.patches.includes(efFirst.transactionId) && efi.cob.get(efFirst.transactionId).status === 'REMOVIDA_PELO_USUARIO_RECEBEDOR', `remoções: ${efi.patches.join(',')}`);
+    });
+    await test('Efí: aviso SEM o segredo → 401 e alarme CRÍTICO; com segredo mas a Efí diz "ATIVA" → nada entregue (aviso não é prova)', async () => {
+        const ip = newIp();
+        const forged = await efiHook('', { pix: [{ txid: efOrder.transactionId, valor: '10.00', endToEndId: 'Efalso' }] }, ip);
+        ok(forged.status === 401, `sem segredo: ${forged.status}`);
+        await alertOf('webhook_forjado', { ip });
+        const lie = await efiHook(`?hmac=${efiToken}&ignorar=`, { pix: [{ txid: efOrder.transactionId, valor: '10.00', endToEndId: 'Efalso' }] });
+        ok(lie.status === 200 && (await Order.findById(efOrder.orderId)).status === 'pending', `aviso mentiroso entregou: ${JSON.stringify(lie.data)}`);
+        const test0 = await efiHook(`?hmac=${efiToken}`, {});
+        ok(test0.status === 200, `teste do cadastro: ${test0.status}`);
+    });
+    await test('Efí: pagou (Efí "CONCLUIDA") → aviso confere na Efí e entrega 10 números; repetido não entrega 2x', async () => {
+        pay(efOrder.transactionId, '10.00');
+        const r = await efiHook(`?hmac=${efiToken}&ignorar=`, { pix: [{ txid: efOrder.transactionId, valor: '10.00' }] });
+        ok(r.status === 200, `${r.status} ${JSON.stringify(r.data)}`);
+        ok((await Order.findById(efOrder.orderId)).status === 'paid', 'não pagou');
+        await efiHook(`?hmac=${efiToken}`, { pix: [{ txid: efOrder.transactionId, valor: '10.00' }] });
+        const sold = await Quota.countDocuments({ raffleId: efRaffleId, status: 'sold', orderId: efOrder.orderId });
+        ok(sold === 10, `vendidas ${sold}`);
+        const st = await call('GET', `/api/payment/orders/${efOrder.orderId}`, { token: efA });
+        ok(st.data.data.status === 'paid', st.data.data.status);
+    });
+    await test('Efí: SEM webhook, a conferência automática entrega — inclusive quem pagou no último segundo (pedido já expirado)', async () => {
+        const o = await call('POST', '/api/payment/create-order', { token: efB, body: { raffleId: efRaffleId, quantity: 10 } });
+        ok(o.status === 200, `${o.status} ${JSON.stringify(o.data)}`);
+        pay(o.data.transactionId, '10.00');
+        await Order.updateOne({ _id: o.data.orderId }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+        await expireReservations();
+        ok((await Order.findById(o.data.orderId)).status === 'expired', 'não expirou');
+        await sleep(200);
+        await sweepEfiOrders();
+        const doc = await Order.findById(o.data.orderId);
+        ok(doc.status === 'paid' && doc.shortfall === 0, `status ${doc.status} falta ${doc.shortfall}`);
+    });
+    await test('Efí: pago com valor MENOR → nada entregue e alarme', async () => {
+        const o = await call('POST', '/api/payment/create-order', { token: efC, body: { raffleId: efRaffleId, quantity: 10 } });
+        ok(o.status === 200, `${o.status} ${JSON.stringify(o.data)}`);
+        pay(o.data.transactionId, '5.00');
+        const r = await efiHook(`?hmac=${efiToken}`, { pix: [{ txid: o.data.transactionId }] });
+        ok(r.status === 200 && (await Order.findById(o.data.orderId)).status === 'pending', 'entregou com valor menor');
+        const a = await alertOf('pagamento_valor_menor', { detail: { $regex: o.data.orderId } });
+        ok(/Efí/.test(a.detail), a.detail);
+    });
+    await test('Efí: Pix DEVOLVIDO (estorno/MED) → cotas retiradas e alarme', async () => {
+        const c = efi.cob.get(efOrder.transactionId);
+        c.pix[0].devolucoes = [{ id: 'D1', rtrId: 'Dxxx', valor: '10.00', status: 'DEVOLVIDO', natureza: 'MED_FRAUDE' }];
+        const r = await efiHook(`?hmac=${efiToken}`, { pix: [{ txid: efOrder.transactionId, devolucoes: c.pix[0].devolucoes }] });
+        ok(r.status === 200, `${r.status}`);
+        const doc = await Order.findById(efOrder.orderId);
+        const sold = await Quota.countDocuments({ raffleId: efRaffleId, status: 'sold', orderId: efOrder.orderId });
+        ok(doc.status === 'refunded' && sold === 0, `status ${doc.status} vendidas ${sold}`);
+        await alertOf('pagamento_devolvido');
+    });
+    await test('Efí recusando cobrança (ex.: chave inválida) → cliente vê "indisponível", cotas liberadas e alarme ao admin', async () => {
+        efi.fail = true;
+        try {
+            const o = await call('POST', '/api/payment/create-order', { token: efC, body: { raffleId: efRaffleId, quantity: 10 } });
+            ok(o.status === 503 && /indispon/i.test(o.data.message), `${o.status} ${JSON.stringify(o.data)}`);
+            const a = await alertOf('gateway_recusou_pix', { detail: { $regex: 'efi' } });
+            ok(/chave_invalida/.test(a.detail), a.detail);
+            const me = await User.findOne({ email: 'pp13@exemplo.com' });
+            ok((await Quota.countDocuments({ raffleId: efRaffleId, status: 'reserved', ownerId: me._id })) === 0, 'cotas presas');
+        } finally {
+            efi.fail = false;
+        }
+    });
+    await test('Gateway FORA DO AR (como a AlphaHub em 16/12) → cliente vê erro e o admin recebe alarme na hora', async () => {
+        const oldUrl = process.env.ALPHAHUB_API_URL;
+        process.env.PAYMENT_GATEWAY = 'alphahub';
+        process.env.ALPHAHUB_API_URL = 'http://127.0.0.1:9/api';
+        try {
+            await SecurityAlert.deleteMany({ type: 'gateway_recusou_pix' });
+            const o = await call('POST', '/api/payment/create-order', { token: efC, body: { raffleId: efRaffleId, quantity: 10 } });
+            ok(o.status >= 500, `${o.status} ${JSON.stringify(o.data)}`);
+            const a = await alertOf('gateway_recusou_pix');
+            ok(/alphahub/.test(a.detail) && a.severity === 'alto', a.detail);
+        } finally {
+            process.env.ALPHAHUB_API_URL = oldUrl;
+        }
+    });
+    process.env.PAYMENT_GATEWAY = '';
+    await Quota.deleteMany({ raffleId: efRaffleId });
+    await Raffle.deleteOne({ _id: efRaffleId });
 
     console.log('\n== 9. Sorteio (horário só informativo; "pagar só se ganhar" bloqueado) ==');
     await clearLimits();

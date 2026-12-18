@@ -56,6 +56,7 @@ const TYPES = {
     webhook_ip_nao_autorizado: { severity: 'alto', title: 'Webhook de pagamento vindo de IP não autorizado' },
     pagamento_valor_menor: { severity: 'alto', title: 'Confirmação de pagamento com valor menor que o pedido' },
     gateway_recusou_pix: { severity: 'alto', title: 'O gateway de pagamento recusou gerar PIX (vendas paradas)' },
+    pagamento_devolvido: { severity: 'alto', title: 'Pix devolvido ao cliente (estorno ou MED): cotas retiradas' },
     pagamento_evento_desconhecido: { severity: 'medio', title: 'Aviso do gateway de pagamento que o sistema não reconheceu (conferir no painel do gateway)' },
     quantidade_fora_das_opcoes: { severity: 'medio', title: 'Pedido com quantidade de cotas fora das opções do site (pedido alterado por fora)' },
     // Rifas (painel)

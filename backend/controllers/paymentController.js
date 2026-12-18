@@ -206,16 +206,21 @@ const createOrder = asyncHandler(async (req, res) => {
             customer: { name: buyer.name, email: buyer.email, phone: buyer.phone, document: cpf },
             productName: `Rifa: ${raffle.title}`.slice(0, 120),
             productDescription: `${quantity} cota(s) - pedido ${orderId}`,
+            orderId,
+            quantity,
+            // O QR Code vale o mesmo tempo da reserva dos números
+            expiresInSeconds: Math.round((expiresAt.getTime() - Date.now()) / 1000),
         });
     } catch (error) {
         // Sem PIX não existe pedido: as cotas voltam ao estoque na hora
         await closeOrder(orderId, 'cancelled').catch(() => {});
-        // Conta do gateway recusando cobranças (ex.: "Vendas suspensas"): ninguém
-        // consegue comprar. Alarme no painel (um só, mesmo com vários clientes).
-        if (error.gatewayReason) {
+        // Gateway recusando ou fora do ar (ex.: "Vendas suspensas", domínio caído):
+        // ninguém consegue comprar. Alarme no painel (um só, mesmo com vários clientes).
+        if (error.gatewayReason || (error.status || 502) >= 500) {
             raiseAlert('gateway_recusou_pix', {
                 ip: 'gateway',
-                detail: `${gateway}: ${error.gatewayReason} (HTTP ${error.gatewayStatus}). Os clientes não conseguem gerar PIX.`,
+                detail: `${gateway}: ${error.gatewayReason || 'falha ao gerar o PIX (gateway fora do ar ou recusando; veja o log do servidor)'}`
+                    + `${error.gatewayStatus ? ` (HTTP ${error.gatewayStatus})` : ''}. Os clientes não conseguem gerar PIX.`,
             });
         }
         res.status(error.status || 502);
@@ -740,6 +745,142 @@ const handlePushinpayWebhook = asyncHandler(async (req, res) => {
     res.status(200).json({ success: true, message: `Pagamento confirmado: ${result.delivered} cota(s) vendida(s)` });
 });
 
+// ===================== Efí =====================
+// Status da cobrança (cob) na Efí: ATIVA (aguardando), CONCLUIDA (paga),
+// REMOVIDA_PELO_USUARIO_RECEBEDOR / REMOVIDA_PELO_PSP (cancelada).
+// A PROVA de pagamento é sempre a consulta à Efí com o certificado da conta;
+// o aviso (webhook) só faz o sistema consultar na hora.
+const EFI_PAID = new Set(['concluida']);
+const EFI_FAILED = new Set(['removida_pelo_usuario_recebedor', 'removida_pelo_psp']);
+
+// Confere UM pedido da Efí (pendente, ou fechado há pouco — pagou no último
+// segundo) e aplica o resultado. Devolve o que aconteceu (para log/teste).
+const checkEfiOrder = async (order, { force = false } = {}) => {
+    const key = `efi:${order.transactionId}`;
+    const now = Date.now();
+    if (!force && now - (lastGatewayCheck.get(key) || 0) < GATEWAY_CHECK_MS.efi) return 'wait';
+    lastGatewayCheck.set(key, now);
+    const tx = await serviceFor('efi').getTransaction(order.transactionId).catch(() => null);
+    if (!tx || tx.status === 'not_found') return 'sem resposta';
+
+    // Pix devolvido (estorno pelo app da Efí ou MED): as cotas do pedido são retiradas
+    if (order.status === 'paid' && tx.refundedAmount > 0) {
+        const result = await revokeOrder(order._id);
+        if (!result.alreadyRefunded) {
+            const detail = `pedido ${order._id}: Pix devolvido (R$ ${tx.refundedAmount.toFixed(2)}) — ${result.revoked} cota(s) devolvida(s) ao estoque`
+                + `${result.frozen ? ' — rifa já sorteada, resultado mantido' : ''}${result.winnerHit ? ' — ATENÇÃO: ESTORNO DO NÚMERO VENCEDOR' : ''}`;
+            console.warn(`[efi] ${detail}`);
+            audit('pagamento_estornado', { status: 200, detail: `Efí: ${detail}` });
+            raiseAlert('pagamento_devolvido', { ip: 'gateway', detail: `Efí: ${detail}` });
+        }
+        return 'estornado';
+    }
+    if (order.status === 'paid' || order.status === 'refunded') return 'nada';
+
+    if (EFI_PAID.has(tx.status)) {
+        if (tx.amount + 0.009 < order.amount) {
+            console.error(`[efi] cobrança ${order.transactionId} paga com R$ ${tx.amount}, mas o pedido ${order._id} é R$ ${order.amount} — NÃO entregue`);
+            raiseAlert('pagamento_valor_menor', { ip: 'gateway', detail: `Pedido ${order._id} (Efí): pago R$ ${tx.amount}, devido R$ ${order.amount}. Cotas NÃO entregues.` });
+            return 'valor menor';
+        }
+        const result = await deliverOrder(order._id, order.transactionId);
+        if (result && !result.alreadyPaid && !result.refunded) {
+            console.log(`[efi] pedido ${order._id} pago: ${result.delivered} cota(s)${result.order.shortfall ? ` — faltaram ${result.order.shortfall} (reembolsar)` : ''}`);
+        }
+        return 'pago';
+    }
+    if (order.status === 'pending' && EFI_FAILED.has(tx.status)) {
+        await closeOrder(order._id, 'cancelled');
+        return 'cancelado';
+    }
+    return 'aguardando';
+};
+
+// Conferência automática (a cada 30 s): PIX da Efí pendentes ou fechados há pouco
+// (cobre o webhook que não chega e quem paga no último segundo). A cada 10 min,
+// confere também os pagos dos últimos 30 dias, para pegar devolução/MED.
+const EFI_SWEEP_MS = 30 * 1000;
+const EFI_REFUND_SWEEP_MS = 10 * 60 * 1000;
+let efiSweepRunning = false;
+let lastRefundSweep = 0;
+const efiConfigured = () => Boolean(process.env.EFI_CLIENT_ID && process.env.EFI_CLIENT_SECRET && process.env.EFI_PIX_KEY);
+
+const sweepEfiOrders = async () => {
+    if (efiSweepRunning || !efiConfigured()) return;
+    efiSweepRunning = true;
+    try {
+        // Fechados até 15 min depois do prazo ainda são conferidos (pagou no limite)
+        const graceMs = reservationMs() + 15 * 60 * 1000;
+        const recent = await Order.find({
+            gateway: 'efi',
+            transactionId: { $type: 'string' },
+            $or: [
+                { status: 'pending' },
+                { status: { $in: ['expired', 'cancelled'] }, createdAt: { $gte: new Date(Date.now() - graceMs) } },
+            ],
+        }).sort({ createdAt: -1 }).limit(200);
+        for (const order of recent) await checkEfiOrder(order).catch((e) => console.error(`[efi] conferência do pedido ${order._id}: ${e.message}`));
+
+        if (Date.now() - lastRefundSweep > EFI_REFUND_SWEEP_MS) {
+            lastRefundSweep = Date.now();
+            const paid = await Order.find({ gateway: 'efi', status: 'paid', paidAt: { $gte: new Date(Date.now() - 30 * 86400000) } })
+                .sort({ paidAt: -1 }).limit(300);
+            for (const order of paid) await checkEfiOrder(order, { force: true }).catch((e) => console.error(`[efi] conferência de devolução ${order._id}: ${e.message}`));
+        }
+    } finally {
+        efiSweepRunning = false;
+    }
+};
+
+let efiTimer = null;
+const startEfiReconciler = () => {
+    if (efiTimer) return;
+    efiTimer = setInterval(() => { sweepEfiOrders().catch((e) => console.error('[efi] conferência automática:', e.message)); }, EFI_SWEEP_MS);
+    efiTimer.unref();
+};
+
+// @desc    Aviso (webhook) da Efí: só antecipa a conferência. Nada é entregue com
+//          base no que vem no aviso — só no que a própria Efí responde na consulta.
+// @route   POST /api/payment/webhook/efi  (a Efí pode acrescentar "/pix" no fim)
+// @access  Public (segredo EFI_WEBHOOK_TOKEN na URL: ?hmac=...; IPs opcionais em EFI_WEBHOOK_IPS)
+const handleEfiWebhook = asyncHandler(async (req, res) => {
+    const expected = process.env.EFI_WEBHOOK_TOKEN;
+    if (!expected) {
+        console.error('[webhook efi] EFI_WEBHOOK_TOKEN não configurado');
+        res.status(500);
+        throw new Error('Webhook não configurado');
+    }
+    const allowedIps = (process.env.EFI_WEBHOOK_IPS || '').split(',').map((ip) => ip.trim()).filter(Boolean);
+    const callerIp = String(req.ip || '').replace(/^::ffff:/, '');
+    if (allowedIps.length && !allowedIps.includes(callerIp)) {
+        raiseAlert('webhook_ip_nao_autorizado', { req, detail: `Aviso da Efí vindo do IP ${callerIp}, fora de EFI_WEBHOOK_IPS.` });
+        res.status(403);
+        throw new Error('Origem do webhook não autorizada');
+    }
+    const given = typeof req.query.hmac === 'string' ? req.query.hmac : (typeof req.query.token === 'string' ? req.query.token : '');
+    if (!sameSecret(given.trim(), expected)) {
+        raiseAlert('webhook_forjado', {
+            req,
+            detail: `Aviso de pagamento Efí com segredo ${given ? 'ERRADO' : 'AUSENTE'} na URL. Nada foi entregue (o pagamento só vale depois de conferido na Efí).`,
+        });
+        res.status(401);
+        throw new Error('Webhook não autorizado');
+    }
+
+    const items = Array.isArray(req.body && req.body.pix) ? req.body.pix.slice(0, 50) : [];
+    let checked = 0;
+    for (const item of items) {
+        const txid = item && typeof item.txid === 'string' ? item.txid : '';
+        if (!/^[a-zA-Z0-9]{26,35}$/.test(txid)) continue;
+        const order = await Order.findOne({ transactionId: txid, gateway: 'efi' });
+        if (!order) continue;
+        await checkEfiOrder(order, { force: true }).catch((e) => console.error(`[webhook efi] conferência ${order._id}: ${e.message}`));
+        checked += 1;
+    }
+    // Sempre 200 para avisos válidos (inclusive o teste do cadastro): a Efí não reenvia
+    res.status(200).json({ success: true, message: checked ? `${checked} pedido(s) conferido(s)` : 'Recebido' });
+});
+
 // Formato do pedido devolvido ao próprio cliente
 const formatMyOrder = (order) => {
     const payable = order.status === 'pending' && order.expiresAt > new Date();
@@ -772,7 +913,7 @@ const formatMyOrder = (order) => {
 //  - PushinPay: SÓ quando o cliente toca em "Já paguei" (?check=1) e no máximo
 //    uma consulta a cada 65 s por transação. A PushinPay só autoriza uma consulta
 //    por minuto e pode BLOQUEAR a conta se passar disso.
-const GATEWAY_CHECK_MS = { alphahub: 10000, pushinpay: 65000 };
+const GATEWAY_CHECK_MS = { alphahub: 10000, pushinpay: 65000, efi: 10000 };
 const lastGatewayCheck = new Map();
 
 // { order, check }: check = 'done' | 'wait' (com retryInSec) | 'skipped'
@@ -796,8 +937,10 @@ const reconcileWithGateway = async (order, { force = false } = {}) => {
 
     // Valor pago em reais (AlphaHub manda reais; PushinPay, centavos)
     const paid = gateway === 'pushinpay' ? tx.valueCents / 100 : tx.amount;
-    const isPaid = gateway === 'pushinpay' ? PP_PAID.has(tx.status) : PAID_STATUSES.has(tx.status);
-    const isFailed = gateway === 'pushinpay' ? PP_FAILED.has(tx.status) : FAILED_STATUSES.has(tx.status);
+    const isPaid = gateway === 'pushinpay' ? PP_PAID.has(tx.status)
+        : gateway === 'efi' ? EFI_PAID.has(tx.status) : PAID_STATUSES.has(tx.status);
+    const isFailed = gateway === 'pushinpay' ? PP_FAILED.has(tx.status)
+        : gateway === 'efi' ? EFI_FAILED.has(tx.status) : FAILED_STATUSES.has(tx.status);
     try {
         if (isPaid) {
             if (!Number.isFinite(paid) || paid + 0.009 < order.amount) {
@@ -864,5 +1007,6 @@ const getMyPendingOrders = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-    createOrder, handleWebhook, handlePushinpayWebhook, deliverOrder, revokeOrder, getMyOrder, getMyPendingOrders,
+    createOrder, handleWebhook, handlePushinpayWebhook, handleEfiWebhook, deliverOrder, revokeOrder, getMyOrder, getMyPendingOrders,
+    sweepEfiOrders, startEfiReconciler,
 };

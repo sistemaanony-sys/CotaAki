@@ -26,9 +26,11 @@ const releaseOrderQuotas = (order, session) => Quota.updateMany(
 // Cancela um pedido pendente e libera as cotas (atômico).
 const closeOrder = async (orderId, newStatus) => {
     const session = await mongoose.startSession();
+    let closedOrder = null;
     try {
         let closed = false;
         await session.withTransaction(async () => {
+            closedOrder = null;
             const order = await Order.findOneAndUpdate(
                 { _id: orderId, status: 'pending' },
                 { $set: { status: newStatus } },
@@ -37,10 +39,17 @@ const closeOrder = async (orderId, newStatus) => {
             if (!order) return; // já pago/fechado por outro processo
             await releaseOrderQuotas(order, session);
             closed = true;
+            closedOrder = order;
         });
         return closed;
     } finally {
         await session.endSession();
+        // Efí: o QR Code do pedido fechado deixa de valer (ninguém paga um PIX
+        // que já não reserva números). Se já tiver sido pago, a Efí recusa a
+        // remoção e a conferência automática entrega o pedido ou manda para reembolso.
+        if (closedOrder && closedOrder.gateway === 'efi' && closedOrder.transactionId) {
+            require('./efiService').cancelCharge(closedOrder.transactionId).catch(() => {});
+        }
     }
 };
 

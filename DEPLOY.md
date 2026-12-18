@@ -167,6 +167,36 @@ Como funciona:
 - O PIX da AlphaHub vale **30 minutos**. Use `RESERVATION_MINUTES=30` para a reserva durar o mesmo
   tempo (menos pagamentos atrasados indo para a lista de reembolso).
 
+## 4.0. Gateway de pagamento Efí (atual)
+
+Documentação: https://dev.efipay.com.br/docs/api-pix/credenciais
+
+1. **Aplicação** (Efí → API → Aplicações → Criar): só a **API Pix**, com estes escopos em Produção **e**
+   Homologação: *Alterar cobranças*, *Consultar cobranças*, *Consultar Pix*, *Alterar Webhooks*,
+   *Consultar Webhooks*. **Nunca** marque *Enviar Pix*, *Alterar Pix* (devolução), *Pagar QR Code*
+   nem nada de configurações/split: com eles, quem tivesse as credenciais tiraria dinheiro da conta.
+2. **Certificado** (*Meus certificados*): um `.p12` para Produção e outro para Homologação. É uma senha:
+   nunca no GitHub. No Render vai como **Secret File** (*Environment → Secret Files*) com o nome
+   `efi-producao.p12`; o caminho fica `/etc/secrets/efi-producao.p12` (`EFI_CERT_PATH`).
+3. **Chave Pix aleatória** na conta Efí → `EFI_PIX_KEY` (aparece no copia e cola de todos os clientes).
+4. **Render → Environment**: `EFI_CLIENT_ID`, `EFI_CLIENT_SECRET`, `EFI_PIX_KEY`, `EFI_CERT_PATH`,
+   `EFI_WEBHOOK_TOKEN` (segredo longo) e, por último, `PAYMENT_GATEWAY=efi`.
+5. **Conferir antes de ligar**: `node scripts/efi-check.js --cobranca` (na pasta backend, com as
+   variáveis de produção) cria uma cobrança de R$ 0,05 que ninguém paga e confirma token + certificado.
+
+Como funciona:
+- PIX = cobrança imediata (`PUT /v2/cob/:txid`), com txid `cotaaki<id do pedido>` (repetir nunca
+  cria cobrança dupla) e o mesmo prazo da reserva. O QR é desenhado a partir do copia e cola.
+- **A prova do pagamento é a consulta à Efí** (`GET /v2/cob/:txid`, com o certificado). O servidor
+  confere sozinho, a cada 30 s, os PIX pendentes e os que fecharam há pouco (quem pagou no último
+  segundo) e, a cada 10 min, os pagos dos últimos 30 dias (devolução/MED retira as cotas).
+- **Webhook** (opcional, só acelera): a Efí exige mTLS no servidor que recebe, e o Render não faz
+  mTLS. O cadastro é feito pelo `scripts/efi-check.js --webhook <URL>`, com a URL
+  `https://<backend>/api/payment/webhook/efi?hmac=<EFI_WEBHOOK_TOKEN>&ignorar=`. Sem o segredo:
+  401 e alarme crítico. Mesmo com o segredo, nada é entregue sem a Efí confirmar.
+- Pedido cancelado ou expirado → o QR Code é **removido na Efí** (ninguém paga PIX que não vale mais).
+- Gateway recusando ou fora do ar → alarme "O gateway de pagamento recusou gerar PIX" no painel.
+
 ## 4.1. Gateway de pagamento PushinPay
 
 A troca de gateway é **uma variável**: `PAYMENT_GATEWAY=pushinpay` faz os pedidos **novos** saírem

@@ -54,6 +54,17 @@ services:
         sync: false          # chave secreta sk_live_... (AlphaHub → Integrações → API Keys)
       - key: ALPHAHUB_WEBHOOK_SECRET
         sync: false          # whsec_... do webhook cadastrado na AlphaHub
+      # Gateway Efí (DEPLOY.md, passo 4.0). Os pedidos NOVOS só vão para ela com PAYMENT_GATEWAY=efi
+      - key: EFI_CLIENT_ID
+        sync: false
+      - key: EFI_CLIENT_SECRET
+        sync: false
+      - key: EFI_PIX_KEY
+        sync: false          # chave Pix ALEATÓRIA da conta Efí
+      - key: EFI_CERT_PATH
+        sync: false          # /etc/secrets/efi-producao.p12 (certificado como Secret File)
+      - key: EFI_WEBHOOK_TOKEN
+        sync: false          # segredo do aviso de pagamento (vai na URL do webhook)
       # Gateway PushinPay (DEPLOY.md, passo 4.1). Os pedidos NOVOS só vão para ela com PAYMENT_GATEWAY=pushinpay
       - key: PAYMENT_GATEWAY
         sync: false          # pushinpay ou alphahub (vazio = alphahub)
