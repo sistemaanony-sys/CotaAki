@@ -176,13 +176,20 @@ Documentação: https://dev.efipay.com.br/docs/api-pix/credenciais
    *Consultar Webhooks*. **Nunca** marque *Enviar Pix*, *Alterar Pix* (devolução), *Pagar QR Code*
    nem nada de configurações/split: com eles, quem tivesse as credenciais tiraria dinheiro da conta.
 2. **Certificado** (*Meus certificados*): um `.p12` para Produção e outro para Homologação. É uma senha:
-   nunca no GitHub. No Render vai como **Secret File** (*Environment → Secret Files*) com o nome
-   `efi-producao.p12`; o caminho fica `/etc/secrets/efi-producao.p12` (`EFI_CERT_PATH`).
+   nunca no GitHub, nunca no OneDrive, não precisa instalar no Windows. No Render vai **em texto**
+   na variável `EFI_CERT_BASE64` (o `.p12` convertido em base64, uma linha só): o *Secret File* do
+   Render só aceita texto colado e estragaria o arquivo binário. (`EFI_CERT_PATH` = caminho do arquivo,
+   só para rodar no computador.)
+   - Se a produção responder **"401 Nonexistent certificate for specified account"** com o certificado
+     *Ativo* no painel e as credenciais certas: a Efí registrou o certificado com defeito. **Crie outro
+     certificado de produção** (pode ter até 5) e use o novo. Foi o que aconteceu em 18/12/2026.
 3. **Chave Pix aleatória** na conta Efí → `EFI_PIX_KEY` (aparece no copia e cola de todos os clientes).
-4. **Render → Environment**: `EFI_CLIENT_ID`, `EFI_CLIENT_SECRET`, `EFI_PIX_KEY`, `EFI_CERT_PATH`,
-   `EFI_WEBHOOK_TOKEN` (segredo longo) e, por último, `PAYMENT_GATEWAY=efi`.
+4. **Render → Environment**: `EFI_CLIENT_ID`, `EFI_CLIENT_SECRET`, `EFI_PIX_KEY`, `EFI_CERT_BASE64`
+   (salvar e esperar publicar sem erro: nada muda para os clientes) e, por último, `PAYMENT_GATEWAY=efi`.
+   `EFI_WEBHOOK_TOKEN` (segredo longo) só é preciso se for cadastrar o webhook.
 5. **Conferir antes de ligar**: `node scripts/efi-check.js --cobranca` (na pasta backend, com as
-   variáveis de produção) cria uma cobrança de R$ 0,05 que ninguém paga e confirma token + certificado.
+   variáveis de produção) cria uma cobrança de R$ 0,05 que ninguém paga, confirma token + certificado
+   e depois cancela a cobrança.
 
 Como funciona:
 - PIX = cobrança imediata (`PUT /v2/cob/:txid`), com txid `cotaaki<id do pedido>` (repetir nunca

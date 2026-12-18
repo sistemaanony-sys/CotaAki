@@ -61,13 +61,13 @@ services:
         sync: false
       - key: EFI_PIX_KEY
         sync: false          # chave Pix ALEATÓRIA da conta Efí
-      - key: EFI_CERT_PATH
-        sync: false          # /etc/secrets/efi-producao.p12 (certificado como Secret File)
+      - key: EFI_CERT_BASE64
+        sync: false          # certificado .p12 de produção em base64 (uma linha só)
       - key: EFI_WEBHOOK_TOKEN
-        sync: false          # segredo do aviso de pagamento (vai na URL do webhook)
+        sync: false          # opcional: segredo do aviso de pagamento (vai na URL do webhook)
       # Gateway PushinPay (DEPLOY.md, passo 4.1). Os pedidos NOVOS só vão para ela com PAYMENT_GATEWAY=pushinpay
       - key: PAYMENT_GATEWAY
-        sync: false          # pushinpay ou alphahub (vazio = alphahub)
+        sync: false          # efi, pushinpay ou alphahub (vazio = alphahub)
       - key: PUSHINPAY_TOKEN
         sync: false          # token da API (PushinPay → Integrações → Token)
       - key: PUSHINPAY_WEBHOOK_TOKEN

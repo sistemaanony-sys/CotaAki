@@ -5,7 +5,7 @@ const axios = require('axios');
 // Integração com a API Pix da Efí (antiga Gerencianet) — https://dev.efipay.com.br
 //  - Toda chamada usa o CERTIFICADO da conta (.p12, mTLS) + token OAuth
 //    (client_id/client_secret). Tudo vem de variáveis de ambiente; o certificado
-//    fica num "Secret File" do Render (EFI_CERT_PATH) ou em base64 (EFI_CERT_BASE64).
+//    fica em base64 numa variável do Render (EFI_CERT_BASE64) ou num arquivo local (EFI_CERT_PATH).
 //  - Cobrança imediata (cob) com txid NOSSO (PUT /v2/cob/:txid): repetir a mesma
 //    chamada nunca cria cobrança dupla (a Efí recusa txid repetido).
 //  - A prova de pagamento é SEMPRE a consulta GET /v2/cob/:txid feita com o
