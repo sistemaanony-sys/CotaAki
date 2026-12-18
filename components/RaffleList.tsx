@@ -85,22 +85,9 @@ const RaffleCard: React.FC<RaffleCardProps> = ({ raffle, onSelect, highlight = f
         <h3 className={`font-extrabold text-gray-900 leading-snug mb-1 line-clamp-2 text-center ${highlight ? 'text-2xl' : 'text-lg'}`}>{raffle.title}</h3>
         {raffle.description && <p className="text-gray-500 text-sm mb-3 line-clamp-2 text-center">{raffle.description}</p>}
 
-        <div className="mb-3 text-center">
+        <div className="mb-4 text-center">
           <span className="text-2xl font-extrabold text-emerald-600">{RaffleService.formatPrice(raffle.pricePerQuota)}</span>
           <span className="text-gray-500 text-sm ml-1">por cota</span>
-        </div>
-
-        <div className="mb-4">
-          <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden">
-            <div
-              className={`h-2 rounded-full transition-all duration-500 ${RaffleService.getProgressColor(raffle.progressPercentage)}`}
-              style={{ width: `${raffle.progressPercentage}%` }}
-            ></div>
-          </div>
-          <div className="flex justify-between text-xs text-gray-500 mt-1">
-            <span>{raffle.soldQuotas.toLocaleString('pt-BR')} vendidas ({raffle.progressPercentage}%)</span>
-            <span>{raffle.totalQuotas.toLocaleString('pt-BR')} totais</span>
-          </div>
         </div>
 
         {soldOut ? (
@@ -239,12 +226,6 @@ const CompactRaffleCard: React.FC<{ raffle: Raffle; onSelect?: (raffle: Raffle) 
         <p className="text-sm text-gray-600">
           <span className="font-bold text-emerald-600">{RaffleService.formatPrice(raffle.pricePerQuota)}</span> por cota
         </p>
-        <div className="flex items-center gap-2 mt-1">
-          <div className="flex-1 bg-gray-100 rounded-full h-1.5 overflow-hidden">
-            <div className={`h-1.5 rounded-full ${RaffleService.getProgressColor(raffle.progressPercentage)}`} style={{ width: `${raffle.progressPercentage}%` }}></div>
-          </div>
-          <span className="text-[11px] text-gray-400 whitespace-nowrap">{raffle.progressPercentage}% vendido</span>
-        </div>
       </div>
       <i className="fa-solid fa-chevron-right text-gray-300"></i>
     </button>

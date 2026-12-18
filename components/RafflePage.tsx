@@ -101,18 +101,6 @@ const RafflePage: React.FC<RafflePageProps> = ({ raffle, initialQuantity = 0, on
               </div>
             </div>
           )}
-          <div className="mb-6">
-            <h3 className="text-center font-semibold text-gray-700 mb-2">
-              {raffle.soldQuotas.toLocaleString('pt-BR')} de {raffle.totalQuotas.toLocaleString('pt-BR')} cotas vendidas
-            </h3>
-            <div className="w-full bg-gray-100 rounded-full h-3 overflow-hidden">
-              <div
-                className="bg-gradient-to-r from-emerald-400 to-emerald-600 h-full rounded-full transition-all duration-500"
-                style={{ width: `${raffle.progressPercentage}%` }}
-              ></div>
-            </div>
-          </div>
-
           {soldOut ? (
             <p className="text-center text-xl font-bold text-gray-500 py-6">Esta rifa está esgotada.</p>
           ) : (
