@@ -8,4 +8,12 @@ const maskEmail = (email) => {
     return `${value.slice(0, Math.min(2, at))}***${value.slice(at)}`;
 };
 
-module.exports = { maskEmail };
+// Nome público de um cliente: primeiro nome + inicial do sobrenome ("Joao J.")
+const maskName = (name, fallback = 'Ganhador') => {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return fallback;
+    const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+    return parts.length > 1 ? `${cap(parts[0])} ${parts[parts.length - 1].charAt(0).toUpperCase()}.` : cap(parts[0]);
+};
+
+module.exports = { maskEmail, maskName };

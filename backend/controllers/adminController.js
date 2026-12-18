@@ -10,6 +10,7 @@ const { deleteImage } = require('../middleware/uploadMiddleware');
 const { checkEfiOrder } = require('./paymentController');
 const { formatRaffle } = require('./raffleController');
 const { closeOrder } = require('../services/reservationService');
+const { MAX_POSITIONS, prizesOf, computeTopBuyers } = require('../services/topBuyers');
 const { audit } = require('../utils/audit');
 const { raiseAlert } = require('../utils/securityAlert');
 const { httpError, isObjectIdString } = require('../utils/http');
@@ -529,6 +530,49 @@ const parsePackages = (raw, totalQuotas) => {
     return packages.length ? packages : DEFAULT_PACKAGES.filter((p) => p <= totalQuotas);
 };
 
+// Prêmios em R$ para os maiores compradores: até 3 valores, na ordem [1º, 2º, 3º].
+// Vazio (ou tudo zerado) = rifa sem ranking. Aceita array ou JSON ("[500,200]"); texto
+// solto não, porque "500,00" seria lido como dois prêmios. Posição vazia no meio não
+// vale (3º lugar sem 2º). Retorna { prizes } ou { error }.
+const MAX_TOP_PRIZE = 1000000;
+const parseTopBuyerPrizes = (raw) => {
+    if (raw === undefined || raw === null || raw === '') return { prizes: [] };
+    let list = raw;
+    if (typeof raw === 'string') {
+        try {
+            list = JSON.parse(raw);
+        } catch {
+            list = null;
+        }
+    }
+    if (!Array.isArray(list) || list.length > MAX_POSITIONS) {
+        return { error: `Prêmios do ranking inválidos: informe até ${MAX_POSITIONS} valores (1º, 2º e 3º lugar).` };
+    }
+    const values = [];
+    for (const item of list) {
+        const value = item === null || item === ''
+            ? 0
+            : (typeof item === 'number' || typeof item === 'string' ? Math.round(Number(item) * 100) / 100 : NaN);
+        if (value === 0) { // posição sem prêmio
+            values.push(0);
+            continue;
+        }
+        if (!Number.isFinite(value) || value < 0.01 || value > MAX_TOP_PRIZE) {
+            return { error: 'Prêmio do ranking inválido: use valores entre R$ 0,01 e R$ 1.000.000,00.' };
+        }
+        values.push(value);
+    }
+    while (values.length && values[values.length - 1] === 0) values.pop();
+    if (values.includes(0)) {
+        return { error: 'Preencha os prêmios do ranking em ordem: o 2º lugar precisa do 1º, e o 3º precisa do 2º.' };
+    }
+    return { prizes: values };
+};
+
+const formatPrizes = (prizes) => (prizes.length
+    ? prizes.map((v, i) => `${i + 1}º R$ ${v.toFixed(2)}`).join(', ')
+    : 'sem prêmios');
+
 // Quantas cotas vão para o banco por vez ao criar uma rifa (memória baixa e constante)
 const QUOTA_BATCH = 5000;
 
@@ -550,7 +594,7 @@ const parseDrawDate = (value) => {
 // @route   POST /api/admin/create-raffle
 // @access  Private/Admin
 const createRaffle = asyncHandler(async (req, res) => {
-    const { title, description, pricePerQuota, totalQuotas, quickSelectPackages, federalContest, drawDate } = req.body;
+    const { title, description, pricePerQuota, totalQuotas, quickSelectPackages, federalContest, drawDate, topBuyerPrizes } = req.body;
 
     // Dado inválido: a imagem já gravada no banco é apagada ANTES de responder
     const fail = async (message) => {
@@ -591,6 +635,10 @@ const createRaffle = asyncHandler(async (req, res) => {
     if (drawAt.getTime() <= Date.now()) {
         await fail('A data do sorteio precisa ser no futuro');
     }
+    const topPrizes = parseTopBuyerPrizes(topBuyerPrizes);
+    if (topPrizes.error) {
+        await fail(topPrizes.error);
+    }
 
     const raffleData = {
         title: title.trim(),
@@ -603,6 +651,7 @@ const createRaffle = asyncHandler(async (req, res) => {
         status: 'draft',
         quickSelectPackages: parsePackages(quickSelectPackages, quotasNum),
     };
+    if (topPrizes.prizes.length) raffleData.topBuyerPrizes = topPrizes.prizes;
 
     if (typeof description === 'string' && description.trim()) {
         raffleData.description = description.trim();
@@ -663,11 +712,12 @@ const createRaffle = asyncHandler(async (req, res) => {
 //          - preço só muda enquanto ninguém comprou nem reservou (bloqueado + alarme);
 //          - concurso/data do sorteio: com cotas vendidas muda, mas gera alarme; depois
 //            que as vendas fecharam com cotas vendidas, trava (o resultado pode já ser conhecido);
+//          - prêmios do ranking dos maiores compradores: mesma regra do concurso;
 //          - rifa já sorteada não muda.
 // @route   PATCH /api/admin/raffle/:id   (multipart: campos que mudaram + imagem opcional)
 // @access  Private/Admin
 const updateRaffle = asyncHandler(async (req, res) => {
-    const { title, description, pricePerQuota, quickSelectPackages, federalContest, drawDate } = req.body;
+    const { title, description, pricePerQuota, quickSelectPackages, federalContest, drawDate, topBuyerPrizes } = req.body;
 
     // Qualquer recusa apaga a imagem nova (já gravada pelo upload) antes de responder
     const fail = async (status, message) => {
@@ -735,6 +785,33 @@ const updateRaffle = asyncHandler(async (req, res) => {
         }
         raffle.federalContest = contest;
         raffle.drawDate = drawAt;
+    }
+
+    // Prêmios do ranking dos maiores compradores. Quem já comprou pode estar
+    // disputando o prêmio anunciado: com cotas vendidas, mudar gera alarme (alto se
+    // algum prêmio diminuiu ou sumiu); com as vendas encerradas, trava (o ranking é final).
+    if (topBuyerPrizes !== undefined) {
+        const parsed = parseTopBuyerPrizes(topBuyerPrizes);
+        if (parsed.error) await fail(400, parsed.error);
+        const before = prizesOf(raffle);
+        const after = parsed.prizes;
+        if (before.join(',') !== after.join(',')) {
+            if (sold > 0) {
+                const what = `${formatPrizes(before)} → ${formatPrizes(after)}`;
+                if (raffle.salesClosedAt) {
+                    raiseAlert('rifa_premio_ranking_alterado', { req, user: req.user, severity: 'alto', detail: `${where}: tentativa BLOQUEADA com as vendas já encerradas e ${sold} cota(s) vendida(s) (${what}).` });
+                    await fail(409, 'As vendas desta rifa já foram encerradas: os prêmios do ranking não podem mais mudar.');
+                }
+                const reduced = before.some((value, i) => !(after[i] >= value));
+                raiseAlert('rifa_premio_ranking_alterado', {
+                    req,
+                    user: req.user,
+                    severity: reduced ? 'alto' : 'medio',
+                    detail: `${where}: alterado com ${sold} cota(s) já vendida(s) (${what}).${reduced ? ' Algum prêmio DIMINUIU ou foi retirado: quem comprou viu o valor anterior.' : ''}`,
+                });
+            }
+            raffle.topBuyerPrizes = after.length ? after : undefined;
+        }
     }
 
     const oldImage = req.file ? raffle.imageFileName : null;
@@ -820,6 +897,24 @@ const getRaffleBuyers = asyncHandler(async (req, res) => {
         if (row.lastUpdate > buyer.lastUpdate) buyer.lastUpdate = row.lastUpdate;
     }
 
+    // Ranking dos maiores compradores, com os dados completos (para o admin pagar os prêmios)
+    const prizes = prizesOf(raffle);
+    const ranking = prizes.length ? await computeTopBuyers(raffle, prizes.length) : [];
+    const topBuyers = prizes.map((prize, index) => {
+        const row = ranking[index];
+        const user = row && row.user;
+        return {
+            position: index + 1,
+            prize,
+            quotas: row ? row.quotas : 0,
+            userId: row ? String(row.userId) : null,
+            name: row ? (user ? user.name : 'Usuário removido') : null,
+            email: user ? user.email : '',
+            phone: user ? user.phone : '',
+            formattedLeadId: user ? user.getFormattedLeadId() : '',
+        };
+    });
+
     res.json({
         success: true,
         data: {
@@ -827,6 +922,7 @@ const getRaffleBuyers = asyncHandler(async (req, res) => {
                 id: raffle._id, title: raffle.title, formattedId: raffle.getFormattedId(), totalQuotas: raffle.totalQuotas,
                 winningNumber: raffle.winningNumber || null, raffleStatus: Raffle.phaseOf(raffle), drawnAt: raffle.drawnAt || null,
             },
+            topBuyers,
             totals: { sold, reserved, buyers: buyers.size },
             buyers: [...buyers.values()].sort((a, b) => new Date(b.lastUpdate) - new Date(a.lastUpdate)),
         },

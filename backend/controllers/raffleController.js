@@ -9,6 +9,9 @@ const { toPublicUrl } = require('../utils/publicUrl');
 const { maxPerOrder } = require('../services/orderLimits');
 const { cancelPendingOrders } = require('../services/reservationService');
 const { audit } = require('../utils/audit');
+// Nome público do ganhador: primeiro nome + inicial do sobrenome ("Joao J.")
+const { maskName } = require('../utils/mask');
+const { prizesOf, publicTopBuyers } = require('../services/topBuyers');
 
 // Ordem das rifas no site e no painel: a principal primeiro, depois a ordem
 // definida no painel, e por último as mais novas.
@@ -34,14 +37,6 @@ const getQuotaCounts = async (raffleIds) => {
         counts.set(key, entry);
     }
     return counts;
-};
-
-// Nome público do ganhador: primeiro nome + inicial do sobrenome ("Joao J.")
-const maskName = (name) => {
-    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
-    if (!parts.length) return 'Ganhador';
-    const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
-    return parts.length > 1 ? `${cap(parts[0])} ${parts[parts.length - 1].charAt(0).toUpperCase()}.` : cap(parts[0]);
 };
 
 // Formata uma lista de rifas já com as contagens reais de cotas
@@ -108,6 +103,8 @@ const formatRaffle = (raffle, req, { includePrivate = false, counts, winner } = 
         // (as vendas fecham quando o admin desativa a rifa; o vencedor é lançado por ele)
         federalContest: raffle.federalContest || null,
         drawDate: raffle.drawDate || null,
+        // Prêmios do ranking dos maiores compradores [1º, 2º, 3º] (vazio = sem ranking)
+        topBuyerPrizes: prizesOf(raffle),
     };
 
     if (includePrivate) {
@@ -154,6 +151,26 @@ const getRaffleById = asyncHandler(async (req, res) => {
 
     const [data] = await formatRaffles([raffle], req);
     res.json({ success: true, data });
+});
+
+// @desc    Ranking dos maiores compradores da rifa (nome abreviado + quantidade de cotas pagas)
+// @route   GET /api/raffles/:id/top-buyers
+// @access  Public
+const getTopBuyers = asyncHandler(async (req, res) => {
+    ensureValidId(req, res);
+
+    const raffle = await Raffle.findById(req.params.id).select('topBuyerPrizes salesClosedAt status');
+    if (!raffle || raffle.status === 'draft') {
+        res.status(404);
+        throw new Error('Rifa não encontrada');
+    }
+
+    const data = await publicTopBuyers(raffle);
+    res.json({
+        success: true,
+        // Vendas encerradas = ranking final (ninguém mais passa na frente)
+        data: { ...data, final: Boolean(raffle.salesClosedAt) || raffle.status === 'completed' },
+    });
 });
 
 // @desc    Ativa/desativa uma rifa
@@ -353,6 +370,7 @@ module.exports = {
     formatRaffles,
     getRaffles,
     getRaffleById,
+    getTopBuyers,
     toggleRaffleStatus,
     deleteRaffle,
     getAllRafflesAdmin,

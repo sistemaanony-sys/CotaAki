@@ -87,6 +87,12 @@ const raffleSchema = mongoose.Schema({
         min: 1,
         max: 100000,
     }],
+    // Prêmios em R$ para os maiores compradores da rifa, na ordem [1º, 2º, 3º].
+    // Vazio = rifa sem ranking (o site não mostra nada). Ver services/topBuyers.js
+    topBuyerPrizes: {
+        type: [{ type: Number, min: 0.01, max: 1000000 }],
+        default: undefined,
+    },
     // Resultado do sorteio (preenchido quando o admin define o vencedor)
     winningNumber: {
         type: String,

@@ -326,6 +326,24 @@
                                 <p class="text-gray-500 text-xs mt-1">Quantidades separadas por vírgula</p>
                             </div>
                         </div>
+                        <fieldset class="border border-amber-200 bg-amber-50/50 rounded-lg p-4">
+                            <legend class="px-1 text-gray-700 text-sm font-medium"><i class="fas fa-medal text-amber-500 mr-1"></i>Prêmios para os maiores compradores (opcional)</legend>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div>
+                                    <label for="topPrize1" class="block text-gray-600 text-xs font-medium mb-1">1º lugar (R$)</label>
+                                    <input type="number" id="topPrize1" min="0" step="0.01" inputmode="decimal" class="field" placeholder="Ex.: 500">
+                                </div>
+                                <div>
+                                    <label for="topPrize2" class="block text-gray-600 text-xs font-medium mb-1">2º lugar (R$)</label>
+                                    <input type="number" id="topPrize2" min="0" step="0.01" inputmode="decimal" class="field" placeholder="Ex.: 200">
+                                </div>
+                                <div>
+                                    <label for="topPrize3" class="block text-gray-600 text-xs font-medium mb-1">3º lugar (R$)</label>
+                                    <input type="number" id="topPrize3" min="0" step="0.01" inputmode="decimal" class="field" placeholder="Ex.: 100">
+                                </div>
+                            </div>
+                            <p class="text-gray-500 text-xs mt-2">Quem tiver mais cotas <strong>pagas</strong> nesta rifa ganha o prêmio da posição. O site mostra o ranking (nome abreviado e quantidade de cotas) e ele se atualiza sozinho quando alguém passa na frente. Empate: fica na frente quem chegou primeiro à quantidade. Deixe tudo vazio para a rifa não ter ranking. Depois que houver vendas, mudar os prêmios gera alarme em Segurança; com as vendas encerradas, não muda mais.</p>
+                        </fieldset>
                         <button type="submit" id="createRaffleBtn" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 rounded-lg transition-all">
                             <span id="createRaffleBtnLabel"><i class="fas fa-plus-circle mr-2"></i>Criar Rifa</span>
                         </button>
@@ -378,6 +396,7 @@
                         </button>
                     </div>
                     <div id="buyersSummary" class="flex flex-wrap gap-2 text-sm mb-4"></div>
+                    <div id="buyersTop" class="hidden mb-4"></div>
                     <input type="search" id="buyersSearch" name="busca-compradores" autocomplete="off" class="field mb-4" placeholder="Buscar por número (ex.: 42), nome, e-mail ou telefone (com DDD)">
                     <div id="buyersList" class="space-y-3"></div>
                 </section>

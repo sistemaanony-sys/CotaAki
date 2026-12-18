@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Raffle } from '../types';
 import PlusIcon from './icons/PlusIcon';
 import MinusIcon from './icons/MinusIcon';
+import TopBuyers from './TopBuyers';
 import RaffleService from '../services/raffleService';
 
 interface RafflePageProps {
@@ -195,6 +196,11 @@ const RafflePage: React.FC<RafflePageProps> = ({ raffle, initialQuantity = 0, on
           )}
         </div>
       </div>
+
+      {/* Ranking dos maiores compradores (só nas rifas com prêmio definido no painel) */}
+      {raffle.topBuyerPrizes && raffle.topBuyerPrizes.length > 0 && (
+        <TopBuyers key={raffle.id} raffleId={raffle.id} prizes={raffle.topBuyerPrizes} />
+      )}
     </div>
   );
 };

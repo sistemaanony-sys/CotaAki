@@ -4,6 +4,7 @@ const { protect, admin } = require('../middleware/authMiddleware');
 const {
     getRaffles,
     getRaffleById,
+    getTopBuyers,
     toggleRaffleStatus,
     deleteRaffle,
     getAllRafflesAdmin,
@@ -22,6 +23,7 @@ router.delete('/:id', protect, admin, deleteRaffle);
 // Rotas públicas ("/results" antes de "/:id")
 router.get('/results', getResults);
 router.get('/', getRaffles);
+router.get('/:id/top-buyers', getTopBuyers);
 router.get('/:id', getRaffleById);
 
 // Observação: a criação de rifas é feita somente por POST /api/admin/create-raffle,

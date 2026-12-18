@@ -1209,6 +1209,7 @@ function renderRaffles(raffles) {
                             ${id} <i class="fas fa-copy ml-1"></i>
                         </button>
                         ${r.federalContest ? `<p class="text-xs text-gray-700 mt-1"><i class="fas fa-landmark mr-1 text-emerald-700"></i>Loteria Federal · concurso <strong>${escapeHtml(r.federalContest)}</strong>${r.drawDate ? ` · ${escapeHtml(new Date(r.drawDate).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}` : ''}</p>` : ''}
+                        ${(r.topBuyerPrizes || []).length ? `<p class="text-xs text-gray-700 mt-1"><i class="fas fa-medal mr-1 text-amber-500"></i>Maiores compradores: <strong>${escapeHtml(prizesText(r.topBuyerPrizes))}</strong></p>` : ''}
                     </div>
                     <span class="${r.status === 'completed' ? 'bg-gray-700' : r.isActive ? 'bg-green-500' : r.salesClosedAt ? 'bg-amber-500' : 'bg-gray-400'} text-white text-xs px-3 py-1 rounded-full whitespace-nowrap">
                         ${r.status === 'completed' ? '<i class="fas fa-flag-checkered mr-1"></i>FINALIZADA' : r.isActive ? 'ATIVA' : r.salesClosedAt ? 'VENDAS ENCERRADAS' : 'INATIVA'}
@@ -1517,6 +1518,7 @@ async function loadBuyers(id) {
     const section = $('buyersSection');
     section.classList.remove('hidden');
     $('buyersSearch').value = '';
+    $('buyersTop').classList.add('hidden');
     $('buyersList').innerHTML = '<p class="text-gray-600"><i class="fas fa-spinner fa-spin mr-2"></i>Carregando números...</p>';
     section.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
@@ -1530,10 +1532,35 @@ async function loadBuyers(id) {
             <span class="bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1 rounded-full">${data.totals.sold.toLocaleString('pt-BR')} pagos</span>
             <span class="bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full">${data.totals.reserved.toLocaleString('pt-BR')} aguardando pagamento</span>
             <span class="bg-gray-50 text-gray-700 border border-gray-200 px-3 py-1 rounded-full">${data.totals.buyers} cliente(s)</span>`;
+        renderTopBuyers(data);
         renderBuyers();
     } catch (error) {
         $('buyersList').innerHTML = `<p class="text-red-600">Erro ao carregar números: ${escapeHtml(error.message)}</p>`;
     }
+}
+
+// Ranking dos maiores compradores (só em rifas com prêmio): aqui com nome e contato
+// completos, para pagar os prêmios. No site o nome aparece abreviado.
+function renderTopBuyers(data) {
+    const top = data.topBuyers || [];
+    $('buyersTop').classList.toggle('hidden', !top.length);
+    if (!top.length) return;
+    const open = data.raffle.raffleStatus === 'ativa';
+    $('buyersTop').innerHTML = `
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-4">
+            <h3 class="text-gray-900 font-bold mb-1"><i class="fas fa-medal text-amber-500 mr-2"></i>Maiores compradores</h3>
+            <p class="text-xs text-gray-600 mb-3">${open ? 'Parcial: as posições ainda podem mudar até as vendas encerrarem.' : 'Vendas encerradas: confira antes de pagar os prêmios.'} Só contam cotas pagas.</p>
+            <div class="space-y-2">${top.map((t) => `
+                <div class="bg-white border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <p class="text-gray-900 font-semibold break-words">${t.position}º ${t.name ? escapeHtml(t.name) : '<span class="text-gray-500">Ninguém ainda</span>'}
+                            ${t.formattedLeadId ? `<span class="text-xs text-blue-700">${escapeHtml(t.formattedLeadId)}</span>` : ''}</p>
+                        ${t.name ? `<p class="text-sm text-gray-600 break-words">${t.quotas.toLocaleString('pt-BR')} cota(s) paga(s)${t.email ? ` · ${escapeHtml(t.email)} · ${escapeHtml(formatPhone(t.phone))}` : ''}</p>` : ''}
+                    </div>
+                    <p class="text-gray-900 font-bold whitespace-nowrap">${escapeHtml(brl(t.prize))}</p>
+                </div>`).join('')}
+            </div>
+        </div>`;
 }
 
 function renderBuyers() {
@@ -1646,6 +1673,21 @@ const toLocalInput = (iso) => {
     return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 
+// Prêmios do ranking dos maiores compradores (campos 1º, 2º e 3º lugar).
+// Devolve { prizes } (vazios no fim saem) ou { error } se houver posição pulada.
+const TOP_PRIZE_FIELDS = ['topPrize1', 'topPrize2', 'topPrize3'];
+function readTopPrizes() {
+    const values = TOP_PRIZE_FIELDS.map((id) => {
+        const raw = $(id).value.trim();
+        return raw === '' ? 0 : Math.round(parseFloat(raw) * 100) / 100;
+    });
+    if (values.some((v) => !Number.isFinite(v) || v < 0)) return { error: 'Prêmio do ranking inválido: use só valores positivos em R$.' };
+    while (values.length && values[values.length - 1] === 0) values.pop();
+    if (values.includes(0)) return { error: 'Preencha os prêmios do ranking em ordem: o 2º lugar precisa do 1º, e o 3º precisa do 2º.' };
+    return { prizes: values };
+}
+const prizesText = (prizes) => prizes.map((v, i) => `${i + 1}º ${brl(v)}`).join(' · ');
+
 function setRaffleFormMode(raffle) {
     editingRaffleId = raffle ? String(raffle.id) : null;
     const sales = raffle ? (raffle.soldQuotas || 0) + (raffle.reservedQuotas || 0) : 0;
@@ -1672,6 +1714,10 @@ function setRaffleFormMode(raffle) {
     $('pricePerQuota').value = Number(raffle.pricePerQuota).toFixed(2);
     $('totalQuotas').value = raffle.totalQuotas;
     $('quickSelectPackages').value = (raffle.quickSelectPackages || []).join(', ');
+    TOP_PRIZE_FIELDS.forEach((id, i) => {
+        const prize = (raffle.topBuyerPrizes || [])[i];
+        $(id).value = prize ? Number(prize).toFixed(2) : '';
+    });
 }
 
 function openRaffleForm(id) {
@@ -1701,9 +1747,14 @@ async function saveRaffleEdits() {
     if (!contest || contest.length > 6) return showStatus('raffleStatus', 'Informe o número do concurso da Loteria Federal (ex.: 6122)', 'error');
     if (!drawAt || Number.isNaN(drawAt.getTime())) return showStatus('raffleStatus', 'Informe a data e a hora do sorteio', 'error');
     if (!(price >= 0.01)) return showStatus('raffleStatus', 'Preço deve ser no mínimo R$ 0,01', 'error');
+    const top = readTopPrizes();
+    if (top.error) return showStatus('raffleStatus', top.error, 'error');
+    const oldPrizes = raffle.topBuyerPrizes || [];
+    const prizesChanged = top.prizes.join(',') !== oldPrizes.join(',');
 
     const form = new FormData();
     if (title !== raffle.title) form.append('title', title);
+    if (prizesChanged) form.append('topBuyerPrizes', JSON.stringify(top.prizes));
     if (description !== (raffle.description || '')) form.append('description', description);
     if (!$('pricePerQuota').disabled && Math.round(price * 100) !== Math.round(raffle.pricePerQuota * 100)) form.append('pricePerQuota', String(price));
     if (packages.join(',') !== (raffle.quickSelectPackages || []).join(',')) form.append('quickSelectPackages', JSON.stringify(packages));
@@ -1717,6 +1768,8 @@ async function saveRaffleEdits() {
     if (![...form.keys()].length) return showStatus('raffleStatus', 'Nada foi alterado.', 'info');
     if ((contestChanged || dateChanged) && raffle.soldQuotas > 0
         && !confirm(`Esta rifa já tem ${raffle.soldQuotas} cota(s) vendida(s).\n\nQuem comprou viu o concurso/data anteriores. Mudar mesmo assim? (Fica registrado nos alarmes de segurança.)`)) return;
+    if (prizesChanged && raffle.soldQuotas > 0
+        && !confirm(`Esta rifa já tem ${raffle.soldQuotas} cota(s) vendida(s).\n\nPrêmios do ranking: ${oldPrizes.length ? prizesText(oldPrizes) : 'nenhum'}\n→ ${top.prizes.length ? prizesText(top.prizes) : 'nenhum'}\n\nQuem comprou pode estar disputando o prêmio anunciado. Mudar mesmo assim? (Fica registrado nos alarmes de segurança.)`)) return;
 
     const btn = $('createRaffleBtn');
     btn.disabled = true;
@@ -1760,6 +1813,8 @@ $('createRaffleForm').addEventListener('submit', async (e) => {
     if (!Number.isInteger(total) || total < 1 || total > 100000) {
         return showStatus('raffleStatus', 'Total de cotas deve ser entre 1 e 100.000', 'error');
     }
+    const top = readTopPrizes();
+    if (top.error) return showStatus('raffleStatus', top.error, 'error');
 
     const form = new FormData();
     form.append('title', title);
@@ -1769,6 +1824,7 @@ $('createRaffleForm').addEventListener('submit', async (e) => {
     form.append('quickSelectPackages', JSON.stringify(packages));
     form.append('federalContest', contest);
     form.append('drawDate', drawAt.toISOString());
+    if (top.prizes.length) form.append('topBuyerPrizes', JSON.stringify(top.prizes));
     if (image) form.append('image', image);
 
     const btn = $('createRaffleBtn');

@@ -972,6 +972,90 @@ function makeCpf(seed) {
         await Quota.deleteMany({ raffleId: id });
         await Raffle.deleteOne({ _id: id });
     });
+    await test('Ranking dos maiores compradores: ordem, empate, ultrapassagem, estorno e nenhum dado pessoal no site', async () => {
+        const { clearTopBuyersCache } = need('services/topBuyers');
+        const r = await createRaffleApi(20 * 60000, 200);
+        const id = r.data.data.id;
+        const raffleOid = new mongoose.Types.ObjectId(id);
+        const url = `/api/admin/raffle/${id}`;
+        const edit = (topBuyerPrizes) => call('PATCH', url, { token: panelToken, body: { topBuyerPrizes } });
+        const ranking = async () => { clearTopBuyersCache(); return call('GET', `/api/raffles/${id}/top-buyers`); };
+
+        // Rifa sem prêmios continua como antes: sem ranking. Rascunho não aparece para o público
+        ok(r.data.data.topBuyerPrizes.length === 0, 'rifa nova nasceu com ranking');
+        ok((await ranking()).status === 404, 'ranking de rascunho ficou público');
+        for (const bad of [[500, 0, 100], [1, 2, 3, 4], [-5], ['abc'], [2000000], [{ a: 1 }], [true], '500,00']) {
+            const res = await edit(bad);
+            ok(res.status === 400, `aceitou prêmios ${JSON.stringify(bad)}: ${res.status}`);
+        }
+        const saved = await edit('[500,200.5,100]'); // o painel manda como texto JSON
+        ok(saved.status === 200 && saved.data.data.topBuyerPrizes.join() === '500,200.5,100', `${saved.status} ${JSON.stringify(saved.data)}`);
+        await call('PATCH', `/api/raffles/${id}/toggle`, { token: panelToken });
+        const empty = await ranking();
+        ok(empty.status === 200 && empty.data.data.positions.length === 3 && empty.data.data.positions.every((p) => p.name === null), JSON.stringify(empty.data));
+
+        const people = {};
+        for (const [key, name] of [['a', 'Alice Andrade'], ['b', 'Bento Barros'], ['c', 'Celia Campos'], ['d', 'Dario Dias'], ['e', 'Edson Egito']]) {
+            people[key] = await User.create({ name, email: `rank-${key}@exemplo.com`, phone: `2197766${String(key.charCodeAt(0)).padStart(4, '0')}`, password: 'SenhaForte77!Rk' });
+        }
+        let next = 1;
+        const buy = async (key, quantity, minutesAgo, status = 'sold') => {
+            const numbers = Array.from({ length: quantity }, () => String(next++).padStart(3, '0'));
+            const at = new Date(Date.now() - minutesAgo * 60000);
+            const { insertedId } = await Order.collection.insertOne({
+                userId: people[key]._id, raffleId: raffleOid, quantity, unitPrice: 1, amount: quantity, numbers,
+                status: status === 'sold' ? 'paid' : 'pending', transactionId: `tx_rk_${key}_${next}`,
+                expiresAt: new Date(Date.now() + 600000), createdAt: at, paidAt: status === 'sold' ? at : null, updatedAt: at, shortfall: 0,
+            });
+            await Quota.updateMany({ raffleId: raffleOid, number: { $in: numbers } }, { $set: { status, ownerId: people[key]._id, orderId: insertedId } });
+            return insertedId;
+        };
+        const podium = (res) => res.data.data.positions.map((p) => `${p.name}:${p.quotas}`).join(' | ');
+
+        await buy('a', 30, 50);
+        await buy('c', 20, 30); // empata com Bento, mas chegou depois
+        await buy('b', 20, 40);
+        await buy('d', 10, 20);
+        await buy('e', 50, 10, 'reserved'); // PIX não pago não conta
+        const first = await ranking();
+        ok(podium(first) === 'Alice A.:30 | Bento B.:20 | Celia C.:20', podium(first));
+        const text = JSON.stringify(first.data);
+        ok(!/@|rank-|2197766|Andrade/.test(text) && !text.includes(String(people.a._id)), `vazou dado pessoal: ${text}`);
+
+        const overtake = await buy('d', 30, 1); // Dario vai de 10 para 40 e passa todo mundo
+        const second = await ranking();
+        ok(podium(second) === 'Dario D.:40 | Alice A.:30 | Bento B.:20', podium(second));
+
+        // Painel: os mesmos lugares, com contato completo; cliente não acessa
+        const buyers = await call('GET', `${url}/buyers`, { token: panelToken });
+        ok(buyers.data.data.topBuyers[0].email === 'rank-d@exemplo.com' && buyers.data.data.topBuyers[0].prize === 500, JSON.stringify(buyers.data.data.topBuyers));
+        ok((await call('GET', `${url}/buyers`, { token: customerToken })).status === 403, 'cliente viu os compradores');
+
+        // Estorno: as cotas voltam ao estoque e a posição cai sozinha
+        await Order.collection.updateOne({ _id: overtake }, { $set: { status: 'refunded' } });
+        await Quota.updateMany({ orderId: overtake }, { $set: { status: 'available' }, $unset: { ownerId: 1, orderId: 1 } });
+        const third = await ranking();
+        ok(podium(third) === 'Alice A.:30 | Bento B.:20 | Celia C.:20', podium(third));
+
+        // Mudar prêmio com vendas gera alarme (alto se diminuiu); encerradas as vendas, trava
+        const up = await edit([600, 200.5, 100]);
+        ok(up.status === 200, `aumentar: ${up.status}`);
+        ok((await alertOf('rifa_premio_ranking_alterado')).severity === 'medio', 'aumento não gerou alarme médio');
+        await SecurityAlert.deleteMany({ type: 'rifa_premio_ranking_alterado' });
+        const down = await edit([600, 200.5]);
+        ok(down.status === 200, `retirar 3º: ${down.status}`);
+        ok((await alertOf('rifa_premio_ranking_alterado')).severity === 'alto', 'retirar prêmio não gerou alarme alto');
+        await call('PATCH', `/api/raffles/${id}/toggle`, { token: panelToken });
+        ok((await edit([1])).status === 409, 'mudou o prêmio com as vendas encerradas');
+        ok((await Raffle.findById(id)).topBuyerPrizes.join() === '600,200.5', 'prêmio gravado mesmo bloqueado');
+        const closed = await ranking();
+        ok(closed.data.data.final === true && podium(closed) === 'Alice A.:30 | Bento B.:20', JSON.stringify(closed.data));
+
+        await Promise.all([
+            Quota.deleteMany({ raffleId: raffleOid }), Order.deleteMany({ raffleId: raffleOid }), Raffle.deleteOne({ _id: id }),
+            User.deleteMany({ email: /^rank-/ }),
+        ]);
+    });
     await test('Reservou, vendas fecharam, pagou DEPOIS → não recebe número (reembolso)', async () => {
         const o = await call('POST', '/api/payment/create-order', { token: customerToken, body: { raffleId, quantity: 10 } });
         ok(o.status === 200, `pedido: ${o.status} ${JSON.stringify(o.data)}`);

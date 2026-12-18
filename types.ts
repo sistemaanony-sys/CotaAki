@@ -22,6 +22,8 @@ export interface Raffle {
   // Concurso da Loteria Federal que define o resultado e a data/hora do sorteio
   federalContest?: string | null;
   drawDate?: string | null;
+  // Prêmios em R$ dos maiores compradores [1º, 2º, 3º] (vazio = rifa sem ranking)
+  topBuyerPrizes?: number[];
   status: string;
   isActive?: boolean;
 

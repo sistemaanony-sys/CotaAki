@@ -62,6 +62,7 @@ const TYPES = {
     quantidade_fora_das_opcoes: { severity: 'medio', title: 'Pedido com quantidade de cotas fora das opções do site (pedido alterado por fora)' },
     // Rifas (painel)
     rifa_preco_bloqueado: { severity: 'medio', title: 'Tentativa de mudar o preço de uma rifa que já tem compras (bloqueado)' },
+    rifa_premio_ranking_alterado: { severity: 'medio', title: 'Prêmios do ranking de maiores compradores alterados numa rifa que já tem cotas vendidas' },
     rifa_sorteio_alterado: { severity: 'alto', title: 'Concurso ou data do sorteio alterados numa rifa que já tem cotas vendidas' },
 };
 

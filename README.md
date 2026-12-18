@@ -93,6 +93,7 @@ não liberar esse backend.
 | POST | `/api/auth/logout` | logado (encerra a sessão em todos os aparelhos) |
 | GET | `/api/auth/my-numbers` | logado (só os números do próprio cliente) |
 | GET | `/api/raffles` · `/api/raffles/:id` | público (sem receita nem dados de clientes) |
+| GET | `/api/raffles/:id/top-buyers` | público (maiores compradores: nome abreviado e quantidade de cotas) |
 | POST | `/api/payment/create-order` | logado |
 | POST | `/api/payment/webhook` | gateway (assinatura HMAC) |
 | GET · POST | `/api/admin/2fa` · `/2fa/setup` · `/2fa/enable` · `/2fa/disable` | admin (exigem a senha) |
