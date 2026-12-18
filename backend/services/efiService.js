@@ -43,12 +43,13 @@ const certAgent = () => {
     return agentCache;
 };
 
-const credentials = () => {
+// O token só precisa do client_id/secret; a chave Pix é exigida para cobrança e webhook
+const credentials = ({ needKey = true } = {}) => {
     const id = process.env.EFI_CLIENT_ID;
     const secret = process.env.EFI_CLIENT_SECRET;
     const key = process.env.EFI_PIX_KEY;
-    if (!id || !secret || !key) {
-        console.error('[efi] EFI_CLIENT_ID, EFI_CLIENT_SECRET e EFI_PIX_KEY são obrigatórios');
+    if (!id || !secret || (needKey && !key)) {
+        console.error(`[efi] ${needKey ? 'EFI_CLIENT_ID, EFI_CLIENT_SECRET e EFI_PIX_KEY são obrigatórios' : 'EFI_CLIENT_ID e EFI_CLIENT_SECRET são obrigatórios'}`);
         throw unavailable();
     }
     return { id, secret, key };
@@ -58,7 +59,7 @@ const credentials = () => {
 let tokenCache = { value: null, until: 0 };
 const getToken = async () => {
     if (tokenCache.value && Date.now() < tokenCache.until) return tokenCache.value;
-    const { id, secret } = credentials();
+    const { id, secret } = credentials({ needKey: false });
     const response = await axios.post(`${apiUrl()}/oauth/token`, { grant_type: 'client_credentials' }, {
         httpsAgent: certAgent(),
         headers: { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`, 'Content-Type': 'application/json' },
